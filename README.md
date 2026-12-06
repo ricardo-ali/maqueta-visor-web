@@ -1,0 +1,157 @@
+# Planta Mínima web
+
+Abrí `Abrir-PlantaMinima.vbs` para usar el visor en el navegador con el lector en segundo plano. El lector se cierra unos segundos después de cerrar la última pestaña del visor y terminar sus lecturas. `Abrir-PlantaMinima.cmd` abre el mismo visor con una consola de diagnóstico. El lanzador inicia un lector local que usa los permisos de tu sesión de Windows. La pantalla inicial muestra un logo 3D y una flecha que apunta a **Abrir Maqueta**. Arrastrá el logo para orientarlo. Al soltarlo, retoma el giro desde esa posición. El primer icono de la barra muestra u oculta el panel derecho sobre la vista, conservando la proyección, con los tabs **Buscar**, **Atributos** y **Opciones**. **Buscar** consulta los atributos marcados en **Campos de búsqueda** y admite los comodines `*` y `%`. Si UID está habilitado, un identificador completo se resuelve directamente en el catálogo. Parte de los nueve campos del visor nativo. UID se consulta cuando se habilita en **Campos de búsqueda**. Un clic en una superficie 3D selecciona el objeto y presenta sus atributos de origen ordenados en las categorías del visor nativo. El lanzador reutiliza en modo lectura las categorías personales de Windows. Los grupos se pueden plegar y **Otros** empieza cerrado. **Ctrl + clic** alterna un objeto en la selección, **Escape** la limpia y **Atributos** muestra los valores compartidos. El clic derecho en la tabla abre **Copiar Valor** y **Seleccionar Todo**. La selección contextual compara de forma literal el nombre y el valor, conserva los colores del resto de la planta y respeta la habilitación de UID. **Enfocar** centra la selección conservando la orientación de la cámara. La barra permite resaltar, aislar, ocultar y restaurar objetos.
+
+**Abrir Maqueta** despliega las acciones de apertura y cierre. Desde allí se accede al listado de maquetas. El botón de carpeta al lado de cada fila lee directamente la dirección indicada, sea local o UNC. **Agregar Ruta** incorpora una carpeta de modelo o su subcarpeta `data` al listado.
+
+El lector atiende solo en `127.0.0.1` y abre el índice y los nodos geométricos en modo lectura. La sesión de navegador controla la duración del lanzador sin consola. Al abrir `PlantaMinima.html` directamente, Chrome puede reutilizar una carpeta autorizada en esa sesión. Para abrir una ruta por su dirección de Windows, usá uno de los lanzadores. [File System Access](https://wicg.github.io/file-system-access/)
+
+El lanzador usa el puerto `53761` cuando está libre. Si está ocupado, busca otro cercano y abre el navegador en la nueva dirección. Los datos de usuario del lanzador se mantienen al cambiar de puerto.
+
+**Filtros combinados** permite anidar grupos AND/OR, importar y exportar `.pmfilter` o XML de Excel y pegar hasta 200 celdas desde una hoja. Al completar la consulta, se seleccionan las coincidencias. La búsqueda muestra los valores originales que coinciden, agrupados por atributo. Dentro de cada grupo se ordenan por el volumen estimado a partir de las dimensiones de cada objeto. Se muestran los 250 objetos de mayor volumen. El botón de selección incluye todas las coincidencias encontradas.
+
+## Preferencias
+
+`configuracion.json` contiene las preferencias iniciales de la distribución. Usá **Agregar Ruta** para guardar tus maquetas en el perfil del visor. También podés copiar la configuración a `configuracion.local.json` y editarla para definir los valores iniciales de tu equipo. El lanzador usa esa copia si existe y Git la ignora. **Opciones** permite elegir el fondo, la perspectiva, el suelo infinito, las transparencias, la brújula 3D y el resaltado. La sensibilidad de la rueda y las unidades y decimales de medición también se guardan. La iluminación admite luz fija, luz desde la cámara y sin sombreado, con luz ambiente de 40 %, 60 %, 80 % o 100 %. El cubo admite clics en caras, aristas y vértices. Aguja, Anillo y Flecha usan la misma orientación que Norte en la barra de Zoom. La perspectiva inicial es de 60° y el cielo nuboso usa dos capas procedurales.
+
+Con el lanzador, las preferencias y el estado de revisión se conservan en `%LOCALAPPDATA%\PlantaMinima\Web`, aunque cambie el puerto. Cada ruta de maqueta tiene su propio estado y última cámara. **Al abrir una maqueta** permite elegir **Vista Inicio** o **Última vista**. Al abrir solo el HTML, el navegador conserva sus propias preferencias. **Vincular archivo…** permite elegir un JSON y autorizar su actualización. **Guardar copia…** descarga las preferencias actuales.
+
+## Herramientas de revisión
+
+- **Medición** toma puntos de superficies o vértices. Cada clic de medición toma la intersección con la malla dibujada. La distancia total y las componentes X, Y y Z tienen rótulos separados, del color de su línea y con texto de contraste. **Recortar Maqueta** permite ajustar por separado los seis planos del cubo.
+- **Pintar** aplica colores y patrones, importa estilos de Excel con las columnas `Atributo`, `Valor`, `Color` y `Patrón`, y lee los atributos personalizados disponibles en los libros del modelo.
+- **Etiquetas** permite anclar notas, cambiar su formato y controlar su visibilidad. Al reproducir un recorrido se funde la etiqueta visible más cercana antes y después de cada vista. **Recorrido y Video** admite recorridos web y Excel XML del visor original. **Exportar para Planta Mínima original** genera su variante de Excel XML. El formato web conserva los tiempos por vista. La proyección ortográfica de las vistas originales se conserva al recuperarlas y exportarlas. Los materiales nativos por aspecto se aproximan en la vista web. Los cambios de color se interpolan sobre la geometría 3D durante la reproducción y la exportación. Se puede exportar en MP4/H.264 o WebM, con resolución, calidad y estimación de tiempo. El navegador confirma la disponibilidad de H.264 al iniciar la exportación. [WebCodecs AVC](https://www.w3.org/TR/webcodecs-avc-codec-registration/)
+- **Avance temporal** lee `start_date`, `end_date`, `user_text10` y `Text 2` del cronograma original. Incluye reproducción de 1× a 128×, fundido de estados y exportación con cámara fija y fecha opcional. **Listados y cantidades** agrupa por las columnas marcadas, admite un filtro de texto por atributo y puede exportar a XLSX o copiar la tabla.
+
+Los atributos personalizados disponibles se muestran en la tabla con fondo celeste y usan las categorías del visor original. Las consultas por valor y los filtros combinados conservan coincidencias por grupo en el caché del lector local. Al repetir la consulta, comparan tamaño y fecha UTC, y vuelven a leer los grupos modificados. Para **Seleccionar Todo**, un índice compacto resuelve los UID sin ordenar el catálogo. Al consultar un valor nuevo, el lector puede descartar grupos ya indexados cuyo contenido no puede coincidir. Los restantes se verifican en los datos de origen. Una modificación de tamaño o fecha invalida la entrada del grupo. En red, los grupos pendientes pueden viajar en paquetes y cada archivo conserva la validación LZ4. La caché derivada queda separada de los archivos de la maqueta. **Resaltar** aplica 60 % de transparencia al gris y conserva el color y la opacidad de la selección.
+
+## Vista 3D experimental
+
+En **Opciones**, **Seleccionar por parte** limita el resaltado a la pieza bajo el cursor. **Geometría visible** usa los aspectos definidos por la maqueta. El **Tamaño mínimo de objeto** empieza en 20 px y filtra las piezas antes de dibujarlas. **Modo Textura** incluye Sin Color, Blueprint y Height Map. **Contorno** detecta cambios de color y profundidad como el visor original y oscurece el tono de la superficie frontal. La escala de Height Map es fija por modelo y asigna cero a la altura del suelo infinito.
+
+Los gestos de cámara en 3D siguen los del visor nativo. Las **flechas** trasladan la cámara en la dirección de la mirada. Con **Ctrl** giran la mirada desde el mismo punto y con **Mayús** desplazan la vista en su plano. **Arrastre izquierdo** gira alrededor de la superficie opaca bajo el cursor y mantiene su posición en pantalla. **Mayús + arrastre** o **botón central** desplazan la vista. **Botón derecho** o **Ctrl + izquierdo** giran la mirada desde la posición actual de la cámara. **Alt + arrastre** centra la órbita en el pivote. La **rueda** avanza o retrocede en la dirección del cursor y **Ctrl + rueda** gira alrededor del pivote. Si bajo el cursor todavía falta geometría dibujada, se usa el plano de la vista. `configuracion.json` conserva las sensibilidades iniciales del visor nativo.
+
+**Vista Inicio**, dentro de **Zoom**, vuelve al encuadre inicial. **Norte**, **Oeste** y **Superior** conservan el punto de la cámara y cambian su dirección. **Zoom Ventana** acerca la región dibujada. **Caminata** empieza al hacer clic en una superficie. Mové el mouse para mirar y usá WASD o las flechas para desplazarte a 5,6 m/s. El avance y el retroceso siguen el rumbo de la cámara. La cámara mantiene 1,8 m sobre una superficie detectable y conserva su altura al cruzar un hueco. **Esc** libera el mouse. Hacé clic en la maqueta para volver a capturarlo. **Ctrl+F12** muestra u oculta el fusil visual en primer plano. El clic izquierdo anima el destello y el retroceso. La carga presenta las mallas a medida que llegan y conserva nodos decodificados en memoria para reutilizarlos al cambiar de zona.
+
+La selección de mallas agrupa por archivo y reserva parte del presupuesto para superficies grandes. Usa un máximo de 48 archivos, 2.400 partes y 450.000 triángulos de malla por zona. Conserva los colores del índice y usa iluminación por cara para las mallas. La transparencia es aproximada.
+
+El lector procedural genera cilindros, reducciones, codos, perfiles de revolución, esferas, segmentos esféricos, extrusiones de contorno simple y líneas de sección triangular. Aplica la pose de cada comando y comprueba los límites de la parte. Usa normales analíticas para cilindros, reducciones, codos y superficies esféricas, con iluminación difusa y especular del visor nativo. Conserva las normales junto a la geometría, las aristas de extrusión y los cambios bruscos de perfil. El número de segmentos aumenta con el tamaño proyectado de cada curva. La selección procedural de base usa hasta 16 nodos, 1.100 referencias y 180.000 triángulos por zona. El panel indica las piezas que siguen diferidas o se omiten al validar los datos. Las superficies de base tienen 16 MiB de caché propios y el detalle adicional usa de 4 a 24 MiB según la memoria disponible estimada.
+
+La vista 3D selecciona la geometría con la perspectiva real de la cámara. La cámara reutiliza los buffers visibles ya enviados a la GPU al rotar, desplazarse o hacer zoom. El lector prepara los elementos que pasan a verse y las variantes finas que faltan. Al alcanzar el límite de memoria puede retirar lotes alejados de la vista. Al cambiar a un encuadre cercano, la escena anterior permanece hasta que terminan las etapas de la nueva. Los cambios de zona publican una base antes del refinamiento. Después agrega geometría de los nodos en memoria y lee otros nodos visibles en segundo plano. El trabajo adicional se limita según la memoria estimada por Chrome y una nueva vista puede interrumpirlo. En equipos con suficiente memoria, la vista general incluye una pasada adicional para geometría pequeña y superficies que quedaron fuera del lote inicial. Al acercarse se admiten piezas más pequeñas y se amplía el presupuesto de la segunda pasada. Dentro de los 30 m, el visor intercala las mallas finas del objeto enfocado y de sus vecinos visibles con la carga de base. Cuando ambas escenas comparten origen, muestra el detalle conforme llega y comparte los buffers durante el cambio de escena. Luego sigue incorporando piezas visibles de fondo en tandas y cede ante una vista nueva.
+
+La apertura directa muestra un sector navegable mientras sigue leyendo el índice y después completa la vista general. La rueda y Caminata anticipan la lectura de nodos por delante de la cámara. El trabajo de anticipación cede ante las solicitudes de dibujo de la vista actual. El lector local trabaja sin enumerar todos los archivos de la carpeta de red. Las vistas también pueden compartir una lectura en curso durante un movimiento corto. Al volver a una maqueta, el visor recupera el último encuadre general validado para la vista provisional mientras lee el índice vigente. En **Opciones → General** se puede consultar y borrar la caché de la maqueta cuando termine de leerse, o guardar un diagnóstico de apertura, geometría y atributos. El índice y los nodos leídos se pueden reutilizar desde la caché de disco en `%LOCALAPPDATA%\PlantaMinima\Cache\models\web-v1`, separada por ruta de maqueta. La versión web usa su propio formato dentro de la carpeta de caché de Planta Mínima y vuelve a leer los archivos cuyo tamaño o fecha de modificación cambió.
+
+## Cambios de 0.9.9
+
+- **Opciones** ordena apertura, geometría visible, transparencia, brújula, fondo, suelo, selección, textura, navegación, iluminación y medición. **Abrir Configuración** abre el selector del JSON de preferencias.
+- El lanzador conserva una vista previa compacta y el catálogo espacial comprimido por revisión del índice. La vista previa puede dibujarse mientras se recupera el catálogo completo. Si cambia el índice de una maqueta abierta, el visor prepara la revisión en segundo plano. Cambia de catálogo al verificar la revisión y publica la nueva geometría por tandas. Los cambios aislados en nodos se revalidan al reabrir la maqueta.
+- Las solicitudes de detalle comienzan por el objeto enfocado junto con su entorno. El visor limita el tiempo de envío de tandas por fotograma. Las curvas cercanas admiten reutilización entre sesiones del mismo perfil y puerto cuando el nodo conserva su sello de origen. **Consultar caché** informa el espacio del lector local. **Borrar caché de esta maqueta** también solicita eliminar las superficies guardadas en el perfil del navegador.
+- Las coincidencias exactas pueden consultar un diccionario acotado de valores por campo y grupo. Los grupos de alta cardinalidad usan la máscara existente y verifican las coincidencias en el origen.
+- **Transiciones suaves** ordena los cambios que coinciden en una fecha y revela procedurales a lo largo de su dimensión dominante. La previsualización y el video comparten ese cálculo. Los recorridos reutilizan las escenas de encuadres repetidos al exportar.
+- **MP4 · HEVC** aparece cuando el navegador admite el codificador para el tamaño inicial. La exportación comprueba de nuevo el tamaño y la tasa elegidos. MP4/H.264 y WebM siguen disponibles. [Registro HEVC de WebCodecs](https://www.w3.org/TR/webcodecs-hevc-codec-registration/)
+
+### Validación de la migración
+
+Comparación con Chrome sin ventana sobre la misma ruta UNC. La primera geometría marca la entrega del primer lote al dibujador. El tiempo de escena parte de la solicitud posterior al índice. Cada fila corresponde a una corrida. La caché de Windows y la latencia de red influyen en la apertura.
+
+| Versión y caché del visor | Primera geometría | Índice | Escena principal | Partes de la escena |
+| --- | ---: | ---: | ---: | ---: |
+| 0.9.8, nueva | 0,51 s | 5,59 s | 8,02 s | 1.811 |
+| 0.9.9, nueva | 0,55 s | 7,55 s | 7,42 s | 1.811 |
+| 0.9.8, reutilizada | 0,46 s | 5,16 s | 5,33 s | 1.803 |
+| 0.9.9, reutilizada | 0,38 s | 2,98 s | 4,73 s | 1.809 |
+
+El catálogo completo ocupa unos 84 MiB comprimido y unos 233 MiB sin compresión. Su SHA-256 coincide al descomprimirlo. La vista previa se almacena por separado. Las dos escenas principales con caché nueva publicaron 1.021.978 triángulos. Una maqueta temporal construida con el índice real y 206 nodos permitió sustituirlo por un índice incompleto y restaurar una revisión válida. El visor mantuvo el encuadre y la escena mientras reintentaba.
+
+| Equipo en red | Primer lote de detalle desde la planificación | Escena de detalle desde Enfocar |
+| --- | ---: | ---: |
+| Equipo A | 0,26 s | 9,46 s |
+| Equipo B | 0,23 s | 8,67 s |
+
+En una muestra de 48 grupos de atributos ya leídos en memoria, la búsqueda por Nombre usó la máscara de alta cardinalidad. Pasó de 48 a 38 grupos leídos y devolvió los mismos 76 UID. El ensayo con comodín leyó 48 grupos y devolvió 268 UID. El diccionario exacto se verificó con un grupo de valores repetidos en las pruebas automáticas.
+
+Chrome leyó el MP4 de un recorrido de dos vistas reales con el mismo encuadre. Una prueba sintética de 24 fotogramas generó archivos reproducibles en H.264 y HEVC. El ensayo de ida y vuelta de Excel XML comprobó cámara, recorte, selección por parte, apariencia y etiquetas. Las pausas por vista se guardan en el formato Web. La variante XML del visor original usa sus pausas predeterminadas.
+
+Queda pendiente comparar directamente con UDiTH y abrir un recorrido actualizado en el visor original. El entorno de Computer Use sólo expuso un navegador integrado. La comprobación de actualización usó la maqueta temporal, y los tiempos de red se tomaron con el índice vigente estable.
+
+## Cambios de 0.9.7
+
+En **Buscar**, un clic selecciona ese elemento y mantiene el listado y el encuadre. Ctrl + clic lo agrega o lo quita de la selección. El doble clic enfoca el objeto. El contorno usa un tono más oscuro de la superficie visible que forma el borde.
+
+El lector acelera la decodificación de enteros del modelo y la copia de secuencias cortas LZ4. En tres corridas con el mismo índice de la maqueta grande ya leído en memoria, la mediana de decodificación y armado del catálogo bajó de 6,27 s a 4,78 s. La comparación SHA-256 de los catálogos completos dio el mismo resultado. La medición excluye la lectura de red y la preparación de la escena. Al cambiar una selección pequeña por color, el visor recalcula el resaltado de los lotes que contienen los objetos afectados.
+
+En una muestra de 59 archivos de malla y geometría procedural de la misma planta, leer los nodos en memoria pasó de 1,45 s a 1,22 s de mediana en cuatro corridas. El número de registros decodificados y su tamaño coincidieron.
+
+En Chrome sobre el modelo de red, las aperturas con caché nueva mostraron la primera geometría a los 1,33 s en 0.9.6 y a los 0,91 s en 0.9.7. La lectura del índice terminó a los 7,99 s y 7,04 s, respectivamente. La escena principal tardó cerca de 18 s desde la apertura en ambas corridas y mostró las mismas 1.811 partes y 1.021.978 triángulos. La prueba de interfaz verificó el UID seleccionado desde un resultado real. Las pruebas WebGL comprobaron el contorno por píxel para superficies rojas, verdes y azules.
+
+## Validación de 0.9.6
+
+Las pruebas en Chrome sobre la maqueta de red verificaron las flechas con Ctrl y Mayús, el borrado de selección con Escape y el disparo visual en Caminata. Las pruebas del listado verificaron los valores originales, los grupos y el orden por volumen, incluidos los filtros anidados. En una muestra sintética de 180.000 objetos, mantener los 250 mayores llevó 11–13 ms frente a 180–224 ms al ordenar toda la muestra. Ambas variantes devolvieron los mismos 250 objetos en el mismo orden. Esta prueba mide la clasificación. Los tiempos de lectura del modelo y de los atributos se miden por separado.
+
+La vista, la brújula y los rótulos se actualizan juntos en el siguiente fotograma. La búsqueda por UID usa el mismo listado agrupado y la extracción de atributos comparte el lector por objeto y por grupo.
+
+## Validación de 0.9.5
+
+En la maqueta de red, el regreso al primer sector pasó de 48,84 a 10,79 MB de geometría subida y de 10,47 a 9,12 s hasta completar la tanda principal. La segunda visita reutilizó los lotes que seguían residentes y siguió agregando detalle. Una prueba WebGL separada verificó que al cruzar el límite de origen y volver se recuperen los buffers de la zona anterior. La retención de zonas está limitada por memoria. **Cargando…** sigue visible mientras haya preparación, lecturas anticipadas o refinamiento en curso.
+
+En 48 grupos de datos reales con nueve campos, el índice de fragmentos de texto evitó leer cinco grupos y devolvió los mismos 114 UID. Con los archivos decodificados en memoria, la consulta pasó de 375 ms a 295–308 ms. Leer los atributos de 128 objetos agrupados por archivo tomó 4–6 ms frente a 95–99 ms con lecturas por objeto. La primera indexación de un modelo por red puede requerir recorrer todos los grupos. El índice de texto también ayuda a Seleccionar Todo cuando el campo está habilitado para Buscar.
+
+La referencia nativa de Planta Mínima conserva índices por campo para coincidencias exactas. Las pruebas de esta sección corresponden a Chrome y al lector local.
+
+## Validación de 0.9.4
+
+En el catálogo real de 1.971.125 objetos, la preparación del índice de UID pasó de 2,7–3,0 s a 40–67 ms en un ensayo A/B/B/A. Las 25.000 consultas de cada corrida encontraron su UID. En una muestra de 48 grupos, buscar un segundo valor de Nombre recuperó los mismos 27 UID y evitó leer 26 grupos. Ese ensayo pasó de 745 a 342 ms. Los lotes del lector local transfirieron los mismos archivos que las lecturas individuales en 48 grupos verificados por hash.
+
+En una corrida con la caché del visor vacía, Chrome mostró geometría a los 2,63 s, terminó de leer el índice a los 32,19 s y después preparó la escena principal en 22,01 s. La escena principal presentó 1.811 partes y 1.021.978 triángulos, igual que la referencia para ese encuadre. En un control frío posterior de 0.9.3, con el mismo lector y encuadre, la primera geometría apareció a los 1,82 s, el índice tardó 31,54 s y la escena principal 27,15 s. La latencia de red varió durante las pruebas. Una consulta fría completa en esa red superó el tiempo de espera de 260 s de la prueba. Los ensayos de índices y paquetes no demuestran una reducción equivalente en la apertura fría ni una ventaja frente a UDiTH.
+
+Con la caché de geometría reutilizada, la primera geometría se publicó en 0,50 s. Se registraron 251 partes entregadas al dibujador a los 5 s. Dos acercamientos independientes llegaron al nivel de detalle 2 en 21,06 s y 13,24 s desde el gesto. Reutilizaron 2.528 y 9.894 partes y completaron las tandas sin errores de lectura. Estos tiempos corresponden al visor en Chrome sin ventana y al estado de la red de esa corrida.
+
+La prueba de navegador puede medir cobertura de apertura con `-OpeningBenchmark`, repetir una consulta contextual con `-BenchmarkAttributes` y registrar dos acercamientos con `-BenchmarkDetail`. La opción `-RequireMigrationParity` comprueba por píxel la transparencia de Resaltar y verifica el retorno a la opacidad original.
+
+## Mediciones históricas de apertura y detalle
+
+Chrome leyó y decodificó el índice en 9,9 s en una corrida. Identificó 1.970.899 objetos y 2.062.915 partes. La prueba automatizada también comprobó el acercamiento sobre el modelo. El tiempo observado depende de la red, el equipo y la caché del sistema operativo.
+
+Con cinco vistas, mínimo de 5 px, dos cargas simultáneas, 18 ms de latencia simulada y 2,5 s por vista, la prioridad por aporte visual alcanzó un 15,1 % de cobertura media simulada frente al 11,0 % por cercanía al centro. La estimación del primer objeto fue de 76,2 ms y 18,4 ms respectivamente. La prueba de línea de comandos fija el plano en 1100 × 720 px para repetir la comparación independientemente del tamaño de la ventana.
+
+### Referencia de mallas anterior a la incorporación procedural
+
+Preparar el índice con referencias de malla llevó 7,4 s. La prueba usó el selector de directorio de Chrome sin ventana. La enumeración del selector queda fuera de ese tiempo y la caché del sistema operativo puede influir en las lecturas.
+
+| Vista 3D | Partes | Triángulos | Primera malla preparada | Preparación total de la zona | Datos leídos |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| General | 1.613 | 450.000 | 143 ms | 2,25 s | 35,5 MiB |
+| General repetida, 42 nodos en memoria | 1.613 | 450.000 | 69 ms | 84 ms | 0 MiB |
+| Acercamiento, 19 nodos en memoria | 2.400 | 419.645 | 42 ms | 1,32 s | 20,3 MiB |
+
+En la vista general, agrupar por nodo y reservar presupuesto para distintos tamaños elevó la selección de 50 a 1.613 partes con el mismo límite de triángulos. Esa versión necesitó más lectura en la primera vista. Las mediciones de la tabla corresponden a la preparación de mallas y excluyen la presentación del fotograma en pantalla.
+
+### Mallas y procedurales en Chrome
+
+El índice con referencias procedurales se preparó en 7,9 s. Se probaron la vista general, su repetición en la misma sesión, el acercamiento y el regreso a la vista en planta. Las cifras de esta tabla empiezan con el índice ya cargado.
+
+| Vista | Partes de malla | Partes procedurales | Primera geometría | Primer procedural | Preparación total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| General | 1.613 | 630 | 138 ms | 193 ms | 2,55 s |
+| General repetida | 1.613 | 630 | 72 ms | 76 ms | 113 ms |
+| Acercamiento | 2.400 | 704 | 41 ms | 66 ms | 1,49 s |
+
+La vista repetida reutilizó 51 nodos y las 630 superficies reconstruidas, con 0 MiB leídos. La primera versión con un presupuesto procedural global reconstruía 90 partes en la vista general. Repartir el presupuesto entre nodos y graduar los segmentos por tamaño elevó esa cifra a 630. En el conjunto seleccionado se encontraron cilindros, reducciones, codos y perfiles de revolución. En las dos zonas de Chrome se difirieron 470 y 396 partes por presupuesto, respectivamente.
+
+### Refinamiento en segundo plano
+
+La siguiente prueba partió de la misma maqueta y de la misma vista general. Los tiempos arrancan con el índice cargado y miden preparación de geometría. El refinamiento agregó sólo partes de nodos que seguían en memoria. La corrida de vista general inicial leyó 37,4 MiB en la etapa de base.
+
+| Vista | Partes de base | Mallas añadidas | Procedurales añadidas | Partes finales | Base | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| General | 2.243 | 33 | 470 | 2.746 | 2,56 s | 2,66 s |
+| General repetida | 2.243 | 33 | 470 | 2.746 | 97 ms | 178 ms |
+| Acercamiento | 3.104 | 44 | 396 | 3.544 | 1,67 s | 1,74 s |
+
+Las tres ampliaciones registraron 0 MiB leídos. Repetir la vista reutilizó los 51 nodos y las 1.100 superficies procedurales. La prueba también inició un acercamiento mientras se ampliaba la vista anterior y verificó que se completara la nueva solicitud. Los tiempos de apertura desde el selector y de presentación del fotograma quedan fuera de estas mediciones.
+
+## Código y pruebas
+
+Ejecutá `.\build.ps1` desde esta carpeta para regenerar el HTML. Las pruebas de lectura, planificación, mallas y procedurales se ejecutan con `node .\tests\model.test.cjs` y aceptan como argumento un índice real. La prueba `.\tests\check-browser.ps1` comprueba en Chrome la interfaz, las preferencias y el paralaje del cielo. Acepta `-ViewerUrl` con la dirección de sesión del lanzador junto a `-ModelFolder` para abrir una ruta ya guardada desde su fila. Agregá `-RequireProcedural` para exigir que la vista 3D genere superficies y `-RequireRefinement` para verificar el refinamiento desde memoria. `-RequireMigrationParity` comprueba rótulos, XLSX, las vistas originales, Blueprint y la decodificación MP4 cuando el navegador ofrece H.264.
+
+La implementación se basa en el formato de índice, la descompresión LZ4 y las decisiones de apertura progresiva del repositorio `maqueta-visor`. Para las mallas toma como referencia `ModelPipeline.cs`, `NativeCoordinates.cs` y `NativeAppearance.cs`. Para los procedurales toma las formas y convenciones de coordenadas de `ProceduralProbe.cs`, `ProceduralGeometry.cs` y `NativeProcedural.cs`.

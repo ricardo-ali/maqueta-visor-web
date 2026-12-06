@@ -1,0 +1,16 @@
+{
+    "version":  1,
+    "background":  "clouds",
+    "fov":  60,
+    "minimumPixels":  20,
+    "transparency":  false,
+    "groundColor":  "#a58b58",
+    "ground":  true,
+    "routes":  [],
+    "navigation":  {
+                       "orbit":  0.25,
+                       "pan":  0.5,
+                       "look":  0.75,
+                       "zoom":  1
+                   }
+}

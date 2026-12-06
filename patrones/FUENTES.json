@@ -1,0 +1,82 @@
+[
+    {
+        "File":  "pasto.png",
+        "Asset":  "Ground037",
+        "Source":  "https://ambientcg.com/view?id=Ground037",
+        "Download":  "https://ambientcg.com/get?file=Ground037_1K-JPG.zip",
+        "Member":  "Ground037_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "5C2A2531814F6AA9802871DB0EBF58B1F179A5E359F7462BE6DC9DB0DD8ECAB6"
+    },
+    {
+        "File":  "desierto-patagonia.png",
+        "Asset":  "Ground079S",
+        "Source":  "https://ambientcg.com/view?id=Ground079S",
+        "Download":  "https://ambientcg.com/get?file=Ground079S_1K-JPG.zip",
+        "Member":  "Ground079S_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "8696B49604C858C06D9B36FDCAB4C58B582E5397390290B8DE87010929358569"
+    },
+    {
+        "File":  "grava.png",
+        "Asset":  "Gravel041",
+        "Source":  "https://ambientcg.com/view?id=Gravel041",
+        "Download":  "https://ambientcg.com/get?file=Gravel041_1K-JPG.zip",
+        "Member":  "Gravel041_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "ACD6FF29D5227949FF8EDF2EA18CBC080FEFA8E26470EAB3321E793E1033B739"
+    },
+    {
+        "File":  "hormigon.png",
+        "Asset":  "Concrete025",
+        "Source":  "https://ambientcg.com/view?id=Concrete025",
+        "Download":  "https://ambientcg.com/get?file=Concrete025_1K-JPG.zip",
+        "Member":  "Concrete025_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "BAF2017F060EE362A2921592D5F56EC9527725A6B26711DDE4DB639BC73FF0DC"
+    },
+    {
+        "File":  "arena.png",
+        "Asset":  "Ground055S",
+        "Source":  "https://ambientcg.com/view?id=Ground055S",
+        "Download":  "https://ambientcg.com/get?file=Ground055S_1K-JPG.zip",
+        "Member":  "Ground055S_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "7656B1F3C047CC95C4D7E93A548516A931909BD19F64C1E1B410B1BE47896F70"
+    },
+    {
+        "File":  "asfalto.png",
+        "Asset":  "Asphalt015",
+        "Source":  "https://ambientcg.com/view?id=Asphalt015",
+        "Download":  "https://ambientcg.com/get?file=Asphalt015_1K-JPG.zip",
+        "Member":  "Asphalt015_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "50F31ED8BBF08E6DAD659F7CBB312A3C7CFAFB8DB68599B06D0448096589EE51"
+    },
+    {
+        "File":  "bosque.png",
+        "Asset":  "Ground020",
+        "Source":  "https://ambientcg.com/view?id=Ground020",
+        "Download":  "https://ambientcg.com/get?file=Ground020_1K-JPG.zip",
+        "Member":  "Ground020_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "3C5239266FA505D6B6F8219F4729D5ADC487E184BAF2E6636614853FDD7F7FAF"
+    },
+    {
+        "File":  "piedra-partida.png",
+        "Asset":  "Gravel010",
+        "Source":  "https://ambientcg.com/view?id=Gravel010",
+        "Download":  "https://ambientcg.com/get?file=Gravel010_1K-JPG.zip",
+        "Member":  "Gravel010_1K-JPG_Color.jpg",
+        "Method":  "PBRPhotogrammetry",
+        "License":  "CC0-1.0",
+        "SHA256":  "92FDE946A513AB1EFF018ED3451E6E7B0196A50FD93601506AC61A11E7CEDD82"
+    }
+]

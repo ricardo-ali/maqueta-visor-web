@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' blob:; worker-src blob:; connect-src 'self'; img-src data: blob:; media-src blob:">
+    <title>Planta Mínima</title>
+    <style>/* APP_STYLES */</style>
+</head>
+<body>
+    <div id="workspace" class="panel-visible">
+    <main id="mapSpace" aria-label="Visor de la maqueta">
+        <canvas id="map" aria-label="Vista en planta"></canvas>
+        <canvas id="meshView" aria-label="Vista perspectiva de la maqueta" hidden></canvas>
+        <canvas id="compassView" width="136" height="140" tabindex="0" role="button" aria-label="Brújula" hidden></canvas>
+        <div id="heightLegend" class="height-legend" aria-label="Escala de altura desde el suelo infinito" hidden></div>
+        <div id="reviewOverlay" class="review-overlay"></div>
+        <div id="walkRifle" aria-hidden="true" hidden><svg width="480" height="313" viewBox="0 0 480 313">
+            <g fill="#0e1112">
+                <path d="M275 165 330 151 480 263 476 304 429 313 317 221Z"/>
+                <path d="M170 109 214 93 337 159 321 217 270 213 193 166Z"/>
+                <path d="M42 19 55 7 208 105 197 123Z M79 37 88 23 93 10 106 17 104 41 92 49Z"/>
+                <path d="M101 56 133 48 219 102 202 143 176 143 100 93Z"/>
+            </g>
+            <path d="M327 169 354 181 468 269 465 293 436 297 326 213Z" fill="#523821"/>
+            <path d="M181 115 215 104 324 165 305 192 260 191 194 153Z M29 10 36 1 65 17 57 32Z" fill="#293033"/>
+            <path d="M188 116 215 109 321 166 310 177 254 155Z M54 22 60 17 200 107 193 112Z" fill="#4a5457"/>
+            <path d="M110 61 133 58 204 105 189 131 176 132 108 90Z" fill="#3d4529"/>
+            <path d="M124 67l5-5 31 23-5 6z M135 74l5-5 31 23-5 6z M146 81l5-5 31 23-5 6z M157 88l5-5 31 23-5 6z M168 95l5-5 31 23-5 6z M179 102l5-5 31 23-5 6z" fill="#293033"/>
+            <path d="M214 91 226 75 242 81 243 105 232 110Z M262 178 292 190 278 249 258 263 230 238Z M214 164 240 178 235 203 224 211 204 198Z M137 118 161 111 187 126 193 149 173 174 148 159 129 141Z" fill="#0e1112"/>
+            <path d="M267 191 280 197 268 242 258 248 243 234Z" fill="#293033"/>
+            <path d="M220 173 232 181 226 200 212 194Z" fill="#4a5457"/>
+            <path d="M140 121 160 117 180 132 183 147 171 163 150 152 136 139Z M170 163 186 150 231 184 215 212 193 207Z" fill="#3d4529"/>
+            <g id="walkFlash" opacity="0">
+                <path d="M4 13 28 5 23 -12 40 -2 55 -12 53 5 76 13 53 20 59 36 40 26 23 34 28 21Z" fill="#ffa229"/>
+                <path d="M19 13 35 9 40 1 45 9 61 13 45 18 40 24 35 18Z" fill="#fff2a8"/>
+            </g>
+        </svg></div>
+        <div id="walkReticle" aria-hidden="true"></div>
+        <div id="zoomRectangle" class="zoom-rectangle" hidden></div>
+        <h1 id="startupTitle">Planta Minima - Versión: @@VERSION@@</h1>
+        <div id="detailLoading" class="detail-loading" role="status" hidden>Cargando…</div>
+        <div id="loadBox" class="load-box" hidden>
+            <span id="loadText" role="status">Cargando…</span>
+            <progress id="loadProgress" max="1" value="0"></progress>
+            <button id="cancel" type="button">Cancelar</button>
+        </div>
+        <div id="errorBox" class="notice" role="alert" hidden></div>
+    </main>
+    <div id="openGuide" class="open-guide" aria-hidden="true"></div>
+    <nav id="toolbar" aria-label="Herramientas de la maqueta"></nav>
+    <aside id="controlPanel" aria-label="Panel de la maqueta">
+        <div id="controlTabs" class="control-tabs" role="tablist" aria-label="Controles de la maqueta">
+            <button id="tabSearch" type="button" role="tab" aria-controls="panelSearch">Buscar</button>
+            <button id="tabAttributes" type="button" role="tab" aria-controls="panelAttributes">Atributos</button>
+            <button id="tabOptions" type="button" role="tab" aria-controls="panelOptions">Opciones</button>
+        </div>
+        <section id="panelSearch" role="tabpanel" aria-labelledby="tabSearch" class="tab-page">
+            <form id="searchForm" class="search-form">
+                <input id="searchUid" type="search" spellcheck="false" placeholder="Texto o comodines * y %" disabled>
+                <button id="findObject" type="submit" class="icon-button" aria-label="Buscar" disabled></button>
+            </form>
+            <button id="searchConfig" type="button">Campos de búsqueda</button>
+            <p id="searchStatus" class="hint" role="status"></p>
+            <div id="searchResults" class="search-results"></div>
+            <div class="search-actions"><button id="selectMatches" type="button" hidden>Seleccionar coincidencias</button><button id="cancelSearch" type="button" hidden>Detener búsqueda</button></div>
+        </section>
+        <section id="panelAttributes" role="tabpanel" aria-labelledby="tabAttributes" class="tab-page" hidden>
+            <p id="attributeStatus" class="hint" role="status">Hacé clic en un objeto para consultar sus atributos.</p>
+            <div id="attributeAction" class="attribute-action" hidden><span id="attributeActionStatus" role="status"></span><button type="button" id="cancelAttributeSelection" hidden>Detener</button></div>
+            <button type="button" id="organizeAttributes" disabled>Organizar atributos</button>
+            <table class="attributes"><thead><tr><th scope="col">Atributo</th><th scope="col">Valor</th></tr></thead><tbody id="attributes"></tbody></table>
+        </section>
+        <section id="panelOptions" role="tabpanel" aria-labelledby="tabOptions" class="tab-page" hidden>
+            <div class="options">
+                <label>Al abrir la maqueta<select id="openView"><option value="home">Vista Inicio</option><option value="last">Última vista</option></select></label>
+                <fieldset id="aspectControls" hidden><legend>Geometría visible</legend><div id="aspects"></div></fieldset>
+                <label class="inline"><input id="transparency" type="checkbox"> Mostrar transparencias</label>
+                <label>Brújula<select id="compass"><option value="cube">Cubo</option><option value="needle">Aguja</option><option value="ring">Anillo</option><option value="arrow">Flecha</option></select></label>
+                <label>Fondo<select id="background"><option value="original">Original</option><option value="dark">Oscuro</option><option value="light">Claro</option><option value="sky">Cielo</option><option value="clouds">Cielo nuboso</option></select></label>
+                <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
+                <label class="inline" id="groundColorRow">Color de suelo<input id="groundColor" type="color"></label>
+                <label>Seleccionado<select id="selectionMode"><option value="box">Recuadro rojo</option><option value="red">Por colores · Rojo</option><option value="yellow">Por colores · Amarillo</option><option value="fuchsia">Por colores · Fucsia</option></select></label>
+                <label class="inline"><input type="checkbox" id="selectByPart"> Seleccionar por parte</label>
+                <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
+                <label>Sensibilidad de rueda<select id="wheelGain"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
+                <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
+                <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
+                <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20"></label>
+                <label>Perspectiva<select id="fov"><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option><option value="75">75°</option></select></label>
+                <fieldset class="measurement-settings">
+                    <legend>Medición</legend>
+                    <label>Unidad<select id="measureUnit"><option value="m">Metros</option><option value="mm">Milímetros</option><option value="in">Pulgadas</option><option value="ft">Pies</option></select></label>
+                    <label>Decimales<select id="measurePrecision"><option value="2">2</option><option value="3">3</option><option value="6">6</option></select></label>
+                </fieldset>
+                <label class="inline"><input type="checkbox" id="contours"> Contorno</label>
+            </div>
+            <div class="dialog-actions config-actions"><button type="button" id="linkConfig">Abrir Configuración</button><button type="button" id="saveConfig">Guardar copia…</button></div>
+            <p id="configStatus" class="hint" role="status"></p>
+            <fieldset class="config-actions" id="modelMaintenance" hidden>
+                <legend>General</legend>
+                <button type="button" id="cacheStatus">Consultar caché</button>
+                <button type="button" id="clearModelCache">Borrar caché de esta maqueta</button>
+                <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
+                <p id="modelMaintenanceStatus" class="hint" role="status"></p>
+            </fieldset>
+        </section>
+    </aside>
+    <div id="toolPopup" class="tool-popup" hidden></div>
+    </div>
+    <dialog id="modelsDialog" aria-labelledby="modelsTitle">
+        <div class="dialog-heading"><h1 id="modelsTitle">Maquetas</h1><button type="button" class="icon-button" id="closeModels" aria-label="Cerrar listado"></button></div>
+        <table class="bookmarks">
+            <colgroup><col class="bookmark-name"><col><col class="bookmark-controls"></colgroup>
+            <thead><tr><th scope="col">Nombre</th><th scope="col">Dirección</th><th scope="col" aria-label="Acciones"></th></tr></thead>
+            <tbody id="bookmarks"></tbody>
+        </table>
+        <p id="routeHint" class="hint" role="status" hidden></p>
+        <div class="dialog-actions">
+            <button type="button" id="addModel">Agregar Ruta</button>
+        </div>
+        <form id="editRoute" class="route-form" hidden>
+            <label>Nombre<input id="routeName" required maxlength="100"></label>
+            <label>Dirección<input id="routePath" required maxlength="2048" spellcheck="false"></label>
+            <div class="dialog-actions"><button type="button" id="cancelRoute">Cancelar</button><button type="submit" class="primary">Guardar</button></div>
+        </form>
+    </dialog>
+    <dialog id="reviewDialog" aria-labelledby="reviewTitle"><div class="dialog-heading"><h1 id="reviewTitle"></h1><button id="reviewClose" type="button" class="icon-button" aria-label="Cerrar"></button></div><div id="reviewBody"></div><p id="reviewStatus" role="status"></p></dialog>
+    <dialog id="filterDialog" aria-labelledby="filterTitle">
+        <div class="dialog-heading"><h1 id="filterTitle">Filtros combinados</h1><button type="button" class="icon-button" id="closeFilters" aria-label="Cerrar filtros"></button></div>
+        <datalist id="filterFields"><option>Name</option><option>Tag</option><option>UID</option><option>Pipeline</option><option>PipeRun</option><option>Description</option><option>Area</option><option>Size</option></datalist>
+        <div id="filterTree"></div>
+        <textarea id="filterPaste" rows="2" placeholder="Pegá hasta 200 celdas de Excel" aria-label="Rango de Excel"></textarea>
+        <button id="applyFilterPaste" type="button">Añadir celdas</button>
+        <p id="filterStatus" class="hint" role="status"></p>
+        <div class="dialog-actions"><button type="button" id="loadFilter">Importar Excel XML</button><button type="button" id="saveFilter">Exportar a Excel XML</button><button type="button" id="applyFilter" class="primary">Aplicar</button></div>
+        <input id="filterFile" type="file" accept=".pmfilter,.xml" hidden>
+    </dialog>
+    <div id="attributeMenu" class="attribute-menu" role="menu" aria-label="Acciones del atributo" hidden>
+        <button type="button" role="menuitem" data-action="copy">Copiar Valor</button>
+        <button type="button" role="menuitem" data-action="select">Seleccionar Todo</button>
+    </div>
+    <input id="folder" type="file" webkitdirectory hidden>
+    <input id="file" type="file" accept=".bytes,application/octet-stream" hidden>
+    <input id="configFile" type="file" accept=".json,application/json" hidden>
+    <script>/* APP_CODE */</script>
+</body>
+</html>

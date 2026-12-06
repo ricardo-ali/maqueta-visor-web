@@ -1,0 +1,1193 @@
+function createSearchPreview(catalog,axis){
+    const limit=250,heap=[];
+    const compare=(a,b)=>a.volume-b.volume||a.area-b.area||a.length-b.length||b.id-a.id;
+    let changed=false;
+    return {
+        offer(id,matching){
+            const at=(id&65535)*6,b=catalog.chunks[id>>>16].bounds;
+            const x=b[at+3]-b[at],y=b[at+4]-b[at+1],z=b[at+5]-b[at+2];
+            const item={id,matching,volume:x*y*z,area:Math.max(x*y,y*z,z*x),length:Math.max(x,y,z)};
+            if(heap.length<limit){
+                let i=heap.length;
+                while(i>0){
+                    const parent=(i-1)>>>1;
+                    if(compare(item,heap[parent])>=0)break;
+                    heap[i]=heap[parent];i=parent;
+                }
+                heap[i]=item;
+            }else{
+                if(compare(item,heap[0])<=0)return;
+                let i=0;
+                while(i*2+1<heap.length){
+                    let child=i*2+1;
+                    if(child+1<heap.length&&compare(heap[child+1],heap[child])<0)child++;
+                    if(compare(item,heap[child])<=0)break;
+                    heap[i]=heap[child];i=child;
+                }
+                heap[i]=item;
+            }
+            changed=true;
+        },
+        snapshot(force=false){
+            if(!changed&&!force)return undefined;
+            changed=false;
+            return [...heap].sort((a,b)=>compare(b,a)).map(({id,matching})=>({id,axis,...catalog.info(id),matching}));
+        }
+    };
+}
+
+function runViewerWorker() {
+    const model = createModelCore();
+    const planner = createLoadingSimulation();
+    const rays = createGeometryRays();
+    const meshes = createMeshReader(model, planner, rays);
+    let projection = null, partial = false, remote = null, uidBuckets, search, searchResult, common;
+    let omit = new Set(), isolated = null, prefetch;
+    const recentQueries = new Map(), pendingMembership = new Map();
+    let attributeSchema;
+    let reviewJob, customDefinitions=[];
+    const send = (message, transfer = []) => self.postMessage(message, transfer);
+    const pendingFiles = new Map(), cache = new Map(), nodeReads = new Map();
+    const memoryGiB = self.navigator?.deviceMemory || 4;
+    const cacheLimit = Math.min(224, Math.max(40, memoryGiB * 28)) * 1024 * 1024;
+    const expansion = Math.min(8, Math.max(1, memoryGiB));
+    const procedurals = createProceduralReader(model, meshes, rays, expansion);
+    let fileRequest = 0, cacheBytes = 0, latestScene = null, processing = false, publishCatalog;
+    const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
+    const batchCatalog = new Map();
+    let nextBatchId = 0;
+    const geometryKey = (id,part)=>id+"/"+part;
+    const residencyLimit = Math.min(512,Math.max(80,memoryGiB*55))*1024*1024;
+    const foregroundReserve = Math.min(64,expansion*8)*1024*1024;
+
+    function resolveResidency(command,plan) {
+        const {origin,batches,archived=[]}=command.residency??{};
+        const evicted=[], parts=new Map();
+        let bytes=0;
+        // The window reports buffers actually present in the displayed scene.
+        // Batches posted just before a camera change can still be in transit.
+        const valid=command.progressive && origin?.length===3 && batches?.length &&
+            Math.hypot(...plan.origin.map((v,i)=>v-origin[i]))<4096 &&
+            batches.every(id=>batchCatalog.get(id)?.axis===plan.axis);
+        const keep=new Set([...(batches??[]),...archived]);
+        for(const id of batchCatalog.keys())if(!keep.has(id))batchCatalog.delete(id);
+        if(!valid)return {incremental:false,bytes,parts,evicted};
+        for(const id of batches)bytes+=batchCatalog.get(id).bytes;
+        if(bytes>residencyLimit*.94 && command.camera.frustum) {
+            const inView=planner.projectPerspective(command.camera);
+            for(const id of batches) {
+                if(bytes<=residencyLimit*.84)break;
+                const batch=batchCatalog.get(id);
+                if(inView(...batch.bounds))continue;
+                bytes-=batch.bytes;evicted.push(id);
+            }
+        }
+        const dropping=new Set(evicted);
+        for(let i=batches.length-1;i>=0;i--){
+            const id=batches[i],batch=batchCatalog.get(id);
+            if(dropping.has(id))continue;
+            let covered=true;
+            for(const [key,quality] of batch.parts){
+                if(parts.has(key))continue;
+                parts.set(key,quality);
+                covered=false;
+            }
+            if(covered){bytes-=batch.bytes;evicted.push(id);}
+        }
+        plan.origin=origin;
+        return {incremental:true,bytes,parts,evicted};
+    }
+
+    function recordBatch(batch,group,plan,bytes) {
+        const {partEnds,objectIds,partIds,partBounds}=batch;
+        const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity], parts=[];
+        const requested=group.procedural ? new Map([...group.parts.values()].map(part=>[geometryKey(part.objectId,part.partId),part])) : null;
+        let start=0;
+        for(let i=0;i<objectIds.length;i++){
+            const key=geometryKey(objectIds[i],partIds[i]), part=requested?.get(key), end=partEnds[i];
+            parts.push([key,{triangles:(end-start)/3,scale:part?.scale??plan.pixelsPerUnit,near:!!part?.near,procedural:!!group.procedural}]);
+            start=end;
+            for(let a=0;a<3;a++){
+                bounds[a]=Math.min(bounds[a],partBounds[i*6+a]+plan.origin[a]);
+                bounds[a+3]=Math.max(bounds[a+3],partBounds[i*6+a+3]+plan.origin[a]);
+            }
+        }
+        return {axis:plan.axis,bytes,bounds,parts};
+    }
+
+    async function readRemote(url, refresh = false, signal) {
+        const headers = { "X-PlantaMinima-Session": remote.session };
+        if (refresh) headers["X-PlantaMinima-Cache"] = "refresh";
+        const response = await fetch(url, { mode: "same-origin", redirect: "error",
+            headers, signal });
+        if (!response.ok) {
+            const error = new Error(`Lectura local rechazada (${response.status}).`);
+            error.retryable = response.status >= 500;
+            throw error;
+        }
+        const size = Number(response.headers.get("Content-Length"));
+        if (!response.body || !Number.isSafeInteger(size) || size <= 0) throw new Error("Tamaño de archivo no válido.");
+        return { size, cached: response.headers.get("X-PlantaMinima-Cache") === "HIT",
+            stamp:response.headers.get("X-PlantaMinima-Index"),stream: () => response.body };
+    }
+
+    async function decodeRemote(url, decode, signal) {
+        let cached = false;
+        try {
+            const input = await readRemote(url, false, signal);
+            cached = input.cached;
+            return await decode(input);
+        } catch (error) {
+            if (signal?.aborted || !(cached || error.retryable || error instanceof TypeError)) throw error;
+            if (!cached) await pause(40);
+            return decode(await readRemote(url, cached, signal));
+        }
+    }
+
+    async function loadNode(path, reader, signal) {
+        const existing = cache.get(path);
+        if (existing) {
+            cache.delete(path);
+            cache.set(path, existing);
+            return { node: existing, hit: true };
+        }
+        signal?.throwIfAborted();
+        let entry=nodeReads.get(path);
+        if(!entry){
+            const controller=new AbortController();
+            entry={controller,users:0,timer:0};
+            const read=entry;
+            read.promise=readData(path,reader.readNode,controller.signal).then(async node=>{
+                const known=cache.get(path);
+                if(known)return {node:known,hit:true};
+                if(reader===procedurals&&remote&&memoryGiB>=4)await procedurals.attachPersistent(node,remote.base.split("/").at(-2)+"/",path).catch(()=>{});
+                const size=node.bytes+node.records.size*150;
+                if(size<=cacheLimit){
+                    while(cacheBytes+size>cacheLimit){
+                        const [key,old]=cache.entries().next().value;
+                        cacheBytes-=old.bytes+old.records.size*150;
+                        cache.delete(key);
+                    }
+                    cache.set(path,node);
+                    cacheBytes+=size;
+                }
+                return {node,hit:false};
+            }).finally(()=>{
+                clearTimeout(read.timer);
+                if(nodeReads.get(path)===read)nodeReads.delete(path);
+            });
+            nodeReads.set(path,read);
+        }
+        clearTimeout(entry.timer);
+        entry.users++;
+        let abort;
+        try{
+            if(!signal)return await entry.promise;
+            return await new Promise((resolve,reject)=>{
+                abort=()=>reject(signal.reason);
+                signal.addEventListener("abort",abort,{once:true});
+                entry.promise.then(resolve,reject);
+            });
+        }finally{
+            if(abort)signal.removeEventListener("abort",abort);
+            if(--entry.users===0&&nodeReads.get(path)===entry){
+                // Give an adjacent view a chance to use the same disk read.
+                entry.timer=setTimeout(()=>{
+                    nodeReads.delete(path);
+                    entry.controller.abort();
+                },120);
+            }
+        }
+    }
+
+    async function readData(path, decode, signal) {
+        if (remote) return decodeRemote(remote.base + path, decode, signal);
+        const file = await new Promise((resolve, reject) => {
+            const request = ++fileRequest;
+            pendingFiles.set(request, { resolve, reject });
+            send({ type: "node-file", request, path });
+        });
+        return decode(file);
+    }
+
+    const attributes = createAttributeReader(model, async (path, signal) => (await readData(path, meshes.decodeNode, signal)).data);
+
+    function uidBucket(a, i) {
+        const hash = Math.imul(a[i],0x85ebca6b)^Math.imul(a[i+1],0xc2b2ae35)^Math.imul(a[i+2],0x27d4eb2d)^a[i+3];
+        return (hash ^ (hash >>> 16)) & 0xffff;
+    }
+
+    function buildUidBuckets({ chunks, count }) {
+        // Build a compact inverted address table in catalog order, including duplicates.
+        const offsets=new Uint32Array(65537), ids=new Uint32Array(count);
+        for(let id=0;id<count;id++){
+            const words=chunks[id>>>16].uid, at=(id&65535)*4;
+            offsets[uidBucket(words,at)+1]++;
+        }
+        for(let i=1;i<offsets.length;i++)offsets[i]+=offsets[i-1];
+        const next=offsets.slice(0,-1);
+        for(let id=0;id<count;id++){
+            const words=chunks[id>>>16].uid, at=(id&65535)*4;
+            ids[next[uidBucket(words,at)]++]=id;
+        }
+        return {offsets,ids};
+    }
+
+    function reverseBytes(value) {
+        return ((value >>> 24) | ((value >>> 8) & 0xff00) | ((value << 8) & 0xff0000) | (value << 24)) >>> 0;
+    }
+
+    function findUidId(uid, indexed = false) {
+        if (typeof uid !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(uid)) return -1;
+        const { catalog: { chunks, count } } = projection;
+        // Catalog words use the mixed-endian layout of the model's UID records.
+        const words = [Number.parseInt(uid.slice(0, 8), 16),
+            Number.parseInt(uid.slice(14, 18) + uid.slice(9, 13), 16),
+            reverseBytes(Number.parseInt(uid.slice(19, 23) + uid.slice(24, 28), 16)),
+            reverseBytes(Number.parseInt(uid.slice(28), 16))];
+        if (indexed && !uidBuckets) uidBuckets=buildUidBuckets(projection.catalog);
+        const matches=id=>{
+            const a=chunks[id>>>16].uid,i=(id&65535)*4;
+            return a[i]===words[0]&&a[i+1]===words[1]&&a[i+2]===words[2]&&a[i+3]===words[3];
+        };
+        if(uidBuckets){
+            const key=uidBucket(words,0),{offsets,ids}=uidBuckets;
+            for(let at=offsets[key];at<offsets[key+1];at++)if(matches(ids[at]))return ids[at];
+            return -1;
+        }
+        for (let id = 0; id < count; id++) if (matches(id)) return id;
+        return -1;
+    }
+
+    function findUid(uid, indexed) {
+        const id = findUidId(uid, indexed);
+        return id < 0 ? null : { id, ...projection.catalog.info(id), axis: projection.axis };
+    }
+
+    async function indexedQuery(key,signal,hint){
+        if(!remote||!self.crypto?.subtle)return;
+        const digest=async value=>{
+            const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
+            return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,"0")).join("");
+        };
+        const hash=await digest(key),field=hint?await digest(hint.name):null;
+        const alternate=hint?.alternate?await digest(hint.alternate):null;
+        const headers={"X-PlantaMinima-Session":remote.session};
+        const get=async (path,readSignal=signal)=>{
+            const response=await fetch(remote.base+path,{headers,signal:readSignal,mode:"same-origin",redirect:"error"});
+            return response.ok?response.json():null;
+        };
+        const path="attribute-index-"+(parseInt(hash[0],16)%8);
+        const textPath=(hash,shard)=>"attribute-text-"+(parseInt(hash[0],16)%4)+"-"+shard;
+        const reads=(hash,text)=>!hash?[]:text?[0,1,2,3].map(shard=>get(textPath(hash,shard))):
+            [get("attribute-membership-"+parseInt(hash[0],16)%4)];
+        for(const identity of [field,alternate]){
+            const pending=pendingMembership.get(identity);
+            if(pending)await pending.catch(()=>{});
+        }
+        const [stamps,previous,members,textMembers]=await Promise.all([
+            get("attribute-stamps"),get(path),Promise.all(reads(field,hint?.text)),Promise.all(reads(alternate,true))
+        ]).catch(()=>[]);
+        if(!stamps?.schema)return;
+        if(attributeSchema&&attributeSchema!==stamps.schema){attributes.reset();recentQueries.clear();}
+        attributeSchema=stamps.schema;
+        const cached=previous?.format===1&&previous.key===hash&&previous.schema===stamps.schema?previous.groups:{};
+        const groups=Object.create(null);
+        const combine=(shards,identity)=>{
+            const data=Object.create(null);
+            for(const item of shards)if(item?.format===1&&item.field===identity&&item.schema===stamps.schema)Object.assign(data,item.groups);
+            return data;
+        };
+        const known=combine(members,field),textKnown=combine(textMembers,alternate);
+        const memberships=Object.create(null), membershipBytes=[0,0,0,0];
+        let size=0,capped=false,wrote=false,reused=0,membershipChanges=0;
+        const saveMembership=(id,value,changed)=>{
+            const stamp=stamps.groups[id];
+            const shard=hint?.text?id%4:0;
+            if(!stamp||membershipBytes[shard]+value.length+80>4*1024*1024-1024)return;
+            membershipBytes[shard]+=value.length+80;
+            memberships[id]=[stamp,value];
+            membershipChanges+=Number(changed);
+        };
+        const record=(id,matches)=>{
+            const stamp=stamps.groups[id];
+            if(!stamp||capped)return;
+            const json=JSON.stringify([stamp,matches]);
+            size+=json.length*3+22;
+            if(size>4*1024*1024-1024){capped=true;return;}
+            groups[id]=[stamp,matches];
+        };
+        return {
+            get reused(){return reused;},
+            lookup(id){
+                const entry=cached?.[id],mask=known?.[id];
+                const currentMask=mask?.[0]===stamps.groups[id]&&typeof mask?.[1]==="string";
+                if(currentMask)saveMembership(id,mask[1],false);
+                if(entry?.[0]===stamps.groups[id]&&Array.isArray(entry?.[1])){
+                    reused++;record(id,entry[1]);
+                    return entry[1];
+                }
+                if(hint&&currentMask&&!(hint.text?attributes.mayContainText(mask[1],hint.value):attributes.mayContain(mask[1],hint.value))){
+                    reused++;return [];
+                }
+                const textMask=textKnown?.[id];
+                if(hint&&textMask?.[0]===stamps.groups[id]&&typeof textMask?.[1]==="string"&&!attributes.mayContainText(textMask[1],hint.value)){
+                    reused++;return [];
+                }
+            },
+            record(id,matches){wrote=true;record(id,matches);},
+            recordMembership:field?(id,mask)=>{if(!memberships[id])saveMembership(id,mask,true);}:null,
+            publish(){
+                if(signal.aborted||((capped||!wrote)&&!membershipChanges))return Promise.resolve();
+                const work=(async()=>{
+                    const current=await get("attribute-stamps",null);
+                    if(current?.schema!==stamps.schema)return;
+                    const publish=(file,identifier,contents)=>{
+                        for(const [id,entry] of Object.entries(contents))if(current.groups[id]!==entry[0])delete contents[id];
+                        return fetch(remote.base+file,{method:"PUT",headers:{...headers,"Content-Type":"application/json"},
+                            body:JSON.stringify({format:1,...identifier,schema:stamps.schema,groups:contents}),mode:"same-origin",redirect:"error"});
+                    };
+                    const writes=[];
+                    if(!capped&&wrote)writes.push(publish(path,{key:hash},groups));
+                    if(membershipChanges){
+                        if(hint?.text){
+                            const shards=[{},{},{},{}];
+                            for(const [id,entry] of Object.entries(memberships))shards[id%4][id]=entry;
+                            shards.forEach((contents,i)=>writes.push(publish(textPath(field,i),{field},contents)));
+                        }else writes.push(publish("attribute-membership-"+parseInt(field[0],16)%4,{field},memberships));
+                    }
+                    await Promise.all(writes);
+                })().finally(()=>{if(pendingMembership.get(field)===work)pendingMembership.delete(field);});
+                if(membershipChanges)pendingMembership.set(field,work);
+                return work;
+            }
+        };
+    }
+
+    async function bundleAttributes(ids,signal){
+        const response=await fetch(remote.base+"attribute-bundle",{
+            method:"POST",headers:{"X-PlantaMinima-Session":remote.session,"Content-Type":"application/json"},
+            body:JSON.stringify(ids),signal,mode:"same-origin",redirect:"error"
+        });
+        if(!response.ok)return null;
+        const bytes=new DataView(await response.arrayBuffer()), rows=new Map(), expected=new Set(ids);
+        for(let at=0;at<bytes.byteLength;){
+            if(at+8>bytes.byteLength)throw new Error("Paquete de atributos incompleto.");
+            const id=bytes.getUint32(at,true),size=bytes.getUint32(at+4,true);
+            at+=8;
+            if(!expected.delete(id)||!size||at+size>bytes.byteLength)throw new Error("Paquete de atributos inválido.");
+            const blob=new Blob([new Uint8Array(bytes.buffer,at,size)]);
+            try{rows.set(id,(await meshes.decodeNode(blob)).data);}catch{}
+            at+=size;
+        }
+        return rows;
+    }
+
+    async function searchAttributes(command) {
+        search?.abort();
+        const controller = new AbortController();
+        search = controller;
+        const { signal } = controller, { ticket, attribute } = command;
+        searchResult = { ticket, ids: [] };
+        const started=performance.now();
+        const engine=createFilterEngine();
+        const compiled=attribute?engine.exactAttribute(attribute.name,attribute.value):engine.compile(command.filter);
+        const key=JSON.stringify(attribute?["attribute",attribute.name.toLowerCase(),engine.normalize(attribute.value)]:["matched-values",command.filter]);
+        const previous=recentQueries.get(key);
+        let journal;
+        function applyAttribute(ids,values,errors=0) {
+            const selected=Uint32Array.from(new Set(ids));
+            send({type:"attribute-selection",ticket,ids:selected,values,errors,indexedGroups:journal?.reused??0,elapsed:performance.now()-started},[selected.buffer]);
+        }
+        if (previous) {
+            searchResult.ids = previous.ids;
+            if(attribute){
+                const ids=previous.ids.slice();
+                send({type:"attribute-selection",ticket,ids,values:previous.values,errors:0,indexedGroups:previous.groups??0,elapsed:performance.now()-started},[ids.buffer]);
+            }
+            else send({ type: "search-results", ticket, batch: previous.batch, matches: previous.ids.length, done: true });
+            return;
+        }
+        if(attribute && compiled.fields.has("uid")){
+            const id=findUidId(engine.normalize(attribute.value));
+            applyAttribute(id<0?[]:[id],[]);
+            return;
+        }
+        const definitions=customDefinitions;
+        let commonValues, commonPartCount, commonCustom=definitions.length>0;
+        if(attribute){
+            compiled.exact={name:attribute.name.toLowerCase(),value:engine.normalize(attribute.value)};
+        }else if(command.filter?.op==="Igual"&&compiled.fields.size===1){
+            const value=engine.normalize(command.filter.value);
+            if(value&&(command.filter.literal||!/[*%]/.test(value))){
+                compiled.exact={name:compiled.fields.values().next().value,value};
+            }
+        }
+        const textIndexKey=fields=>"configured-text:"+JSON.stringify([...new Set(fields)].sort());
+        let hint=compiled.exact;
+        if(hint&&command.configuredFields){
+            const fields=command.configuredFields.map(engine.fieldName);
+            if(fields.includes(hint.name))hint={...hint,alternate:textIndexKey(fields)};
+        }
+        if(command.textQuery){
+            const value=engine.normalize(command.textQuery);
+            compiled.simple={matches:engine.textMatch(value,true)};
+            hint={name:textIndexKey(compiled.fields),value,text:true};
+        }else if(!attribute)compiled.explain=engine.explain(command.filter);
+        journal=await indexedQuery(key,signal,hint).catch(()=>null);
+        const attributeMatch=(id,uid,pairs)=>{
+            if(id<0)return;
+            const {catalog}=projection, count=catalog.chunks[id>>>16].parts[id&65535];
+            commonPartCount=searchResult.ids.length?(commonPartCount===count?count:null):count;
+            searchResult.ids.push(id);
+            if(commonValues?.size===0)return;
+            const rows=commonCustom?pairs.concat(customProperties(uid,pairs,definitions)):pairs;
+            const values=new Map();
+            for(const row of rows){
+                const key=row[2]?"custom:"+row[3]:"physical:"+row[0];
+                if(!commonValues||commonValues.has(key))values.set(key,row);
+            }
+            if(!commonValues)commonValues=values;
+            else for(const [key,row] of commonValues)if(values.get(key)?.[1]!==row[1])commonValues.delete(key);
+            if(commonCustom)commonCustom=[...commonValues.values()].some(row=>row[2]);
+        };
+        const preview=attribute?null:createSearchPreview(projection.catalog,projection.axis);
+        let visibleResults,last=-Infinity,complete=0,total=0,errors=0;
+        const report = done => {
+            if (signal.aborted) return;
+            if(attribute){
+                if(done){
+                    if(commonPartCount!=null)commonValues?.set("physical:Partes",["Partes",String(commonPartCount)]);
+                    applyAttribute(searchResult.ids,[...(commonValues?.values()??[])],errors);
+                }else send({type:"attribute-progress",ticket,complete,total});
+            }else{
+                const batch=preview.snapshot();
+                if(batch)visibleResults=batch;
+                send({type:"search-results",ticket,batch,complete,total,errors,matches:searchResult.ids.length,done});
+            }
+            last=performance.now();
+        };
+        await attributes.scan(compiled, signal, (matches, scanned, size, failures) => {
+            for (const match of matches) {
+                const id = findUidId(match.uid, true);
+                if (id < 0) continue;
+                if(attribute){attributeMatch(id,match.uid,match.values);continue;}
+                searchResult.ids.push(id);
+                preview.offer(id,match.matching);
+            }
+            complete = scanned; total = size; errors = failures;
+            if(performance.now()-last>=180)report(false);
+        },remote?.network&&memoryGiB>=4?4:3,journal,remote?.network?bundleAttributes:null);
+        report(true);
+        journal?.publish().catch(()=>{});
+        if (!signal.aborted && !errors && (!attribute||definitions===customDefinitions) && searchResult.ids.length <= (attribute?250000:5000)) {
+            if (recentQueries.size >= 6) recentQueries.delete(recentQueries.keys().next().value);
+            recentQueries.set(key, { ids:Uint32Array.from(new Set(searchResult.ids)), batch:visibleResults??[], values:attribute?[...(commonValues?.values()??[])]:undefined,groups:complete });
+        }
+    }
+
+    async function searchUids(command) {
+        search?.abort();
+        const controller = new AbortController();
+        search = controller;
+        const {catalog}=projection,{ticket}=command;
+        const {test}=createFilterEngine().compile(command.filter);
+        const ids=[],preview=createSearchPreview(projection.catalog,projection.axis);
+        searchResult = { ticket, ids };
+        const rows = command.filter.join === "OR" ? command.filter.children : [command.filter];
+        if (rows.every(row => row.op === "Igual" && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(row.value))) {
+            for (const uid of new Set(rows.map(row => row.value.toLowerCase()))) {
+                const id=findUidId(uid,rows.length>3);
+                if(id>=0){ids.push(id);preview.offer(id,[["UID",uid]]);}
+            }
+            send({type:"search-results",ticket,batch:preview.snapshot(true),matches:ids.length,done:true});
+            return;
+        }
+        for (let id = 0; id < catalog.count; id++) {
+            if (id && id % 32768 === 0) {
+                const batch=preview.snapshot();
+                send({ type: "search-results", ticket, batch, complete: id, total: catalog.count, matches: ids.length, done: false });
+                await pause(0);
+                if (controller.signal.aborted) return;
+            }
+            const object = catalog.info(id);
+            if (!test({ uid: object.uid })) continue;
+            ids.push(id);
+            preview.offer(id,[["UID",object.uid]]);
+        }
+        send({ type: "search-results", ticket, batch:preview.snapshot(),complete:catalog.count, total: catalog.count, matches: ids.length, done: true });
+    }
+
+    async function reviewAttributes(command) {
+        reviewJob?.abort();
+        const controller = new AbortController();
+        reviewJob = controller;
+        const { signal } = controller, { ticket, rules, fields, selected, filter, classify, profile } = command;
+        const normalize = value => String(value ?? "").trim().toLowerCase();
+        const links = new Map(), counts = new Map(), matches = [];
+        rules?.forEach(({field,value}, id) => {
+            const key = normalize(field);
+            let table = links.get(key);
+            if (!table) { table = new Map(); links.set(key,table); }
+            const k = normalize(value);
+            if (!table.has(k)) table.set(k,[]);
+            table.get(k).push(id);
+        });
+        const keys = new Set([...(fields ?? []).map(normalize), ...links.keys()]);
+        if (filter?.field) keys.add(normalize(filter.field));
+        const lookups = [...links], filterKey = normalize(filter?.field), filterValue = normalize(filter?.value), classKey = normalize(classify);
+        if (classKey) keys.add(classKey);
+        const gate=profile?.filter ? createFilterEngine().compile(profile.filter) : null;
+        if(gate)for(const field of gate.fields)keys.add(field);
+        const valueOf=value=>profile ? (profile.values.get(value) ?? profile.fallback) : value;
+        const passes = row => rules ? lookups.some(([field, table]) => table.has(row[field])) :
+            classKey ? !!row[classKey] && (!gate || gate.test(row)) && (!profile || !!valueOf(row[classKey]) && (!profile.palette || profile.palette.has(valueOf(row[classKey])))) :
+            !filterKey || !!row[filterKey] && row[filterKey].includes(filterValue);
+        function use(id, values) {
+            if (classKey) { matches.push([id, valueOf(normalize(values[classKey]))]); return; }
+            if (rules) {
+                for (const [field,table] of links) for (const rule of table.get(normalize(values[field])) ?? []) matches.push([id,rule]);
+                return;
+            }
+            const row = fields.map(field=>values[normalize(field)] ?? "");
+            if (row.every(value=>!String(value).trim())) return;
+            const key = JSON.stringify(row);
+            const previous = counts.get(key);
+            if (previous) previous[row.length]++;
+            else counts.set(key,[...row,1]);
+        }
+        let errors = 0, last = 0;
+        if (rules && keys.size===1 && keys.has("uid") && rules.every(row=>/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(row.value))) {
+            for (const uid of links.get("uid").keys()) {
+                const id=findUidId(uid,rules.length>4);
+                if(id>=0)use(id,{uid});
+            }
+        } else if (selected) {
+            for (let i=0;i<selected.length && !signal.aborted;i++) {
+                const id=selected[i],object=projection.catalog.info(id);
+                try {
+                    const values=Object.fromEntries((await attributes.lookup(object.uid)).map(([key,value])=>[normalize(key),value]));
+                    values.uid=object.uid;
+                    const normalized=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,normalize(v)]));
+                    if (passes(normalized)) use(id,values);
+                } catch { errors++; }
+                if (performance.now()-last>300) {
+                    last=performance.now();
+                    send({type:"review-progress", ticket, read:i+1,total:selected.length});
+                }
+            }
+        } else {
+            await attributes.scan({ fields:keys,test:passes,collect:true }, signal, (rows,read,total,failed)=>{
+                errors=failed;
+                for (const row of rows) {
+                    const id=findUidId(row.uid,true);
+                    if(id>=0) use(id,row.values);
+                }
+                if (performance.now()-last>300) {
+                    last=performance.now(); send({type:"review-progress",ticket,read,total});
+                }
+            });
+        }
+        if (!signal.aborted) send({type:"review-result",ticket,matches,errors,rows:[...counts.values()]});
+    }
+
+    function customProperties(uid,values,definitions=customDefinitions){
+        if(!definitions.length)return [];
+        const fields=Object.create(null);
+        fields.uid=uid;
+        for(const [name,value] of values)fields[name.toLowerCase()]=value.trim().toLowerCase();
+        const result=[];
+        for(const definition of definitions){
+            const source=fields[definition.field];
+            if(!source||!definition.accept(fields))continue;
+            const text=definition.values?.has(source)?definition.values.get(source):definition.fallback||undefined;
+            if(text!==undefined)result.push([definition.name,text,true,definition.id]);
+        }
+        return result;
+    }
+
+    async function commonAttributes(command) {
+        const wanted = common = command;
+        const { catalog, axis } = projection;
+        const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+        for (const id of command.ids) {
+            const offset=(id&65535)*6, stored=catalog.chunks[id>>>16].bounds;
+            for (let i=0; i<3; i++) {
+                bounds[i] = Math.min(bounds[i], stored[offset+i]);
+                bounds[i+3] = Math.max(bounds[i+3], stored[offset+i+3]);
+            }
+        }
+        const object = {axis,bounds,count:command.ids.length};
+        send({type:"object-bounds",ticket:command.ticket,object});
+        if(command.values){
+            send({type:"object-common",ticket:command.ticket,object,values:command.values});
+            return;
+        }
+        let commonRows;
+        const selected=new Map();
+        for(const id of command.ids){
+            const item=catalog.info(id);
+            selected.set(item.uid,item.parts);
+        }
+        const visit=(uid,values)=>{
+            if(wanted!==common)return false;
+            const entries=[...values,["Partes",String(selected.get(uid))],...customProperties(uid,values)];
+            const rows=new Map(entries.map(row=>[row[2]?"custom:"+row[3]:"physical:"+row[0],row]));
+            if(!commonRows)commonRows=rows;
+            else for(const [key,row] of commonRows)if(rows.get(key)?.[1]!==row[1])commonRows.delete(key);
+            return commonRows.size>0;
+        };
+        if(command.attributes){
+            try { await attributes.lookupMany(selected.keys(),()=>wanted!==common,visit); }
+            catch { for(const uid of selected.keys())if(!visit(uid,[]))break; }
+        }else for(const uid of selected.keys())if(!visit(uid,[]))break;
+        if (wanted === common) send({ type: "object-common", ticket: command.ticket, object, values: [...(commonRows?.values()??[])] });
+    }
+
+    const allowObject = id => !omit.has(id) && (!isolated || isolated.has(id));
+
+    async function warmNodes(command) {
+        if (!projection || partial || processing || prefetch) return;
+        const controller = new AbortController();
+        prefetch = controller;
+        let reading=false;
+        try {
+            const plan = meshes.plan(projection, command.camera, 6, 0, undefined, allowObject,0,null,0,command.aspects,command.minimumPixels);
+            let curves = 0, surfaces = 0;
+            const upcoming=[];
+            for (const group of plan.groups) {
+                if (controller.signal.aborted || (curves >= 2 && surfaces >= 2)) break;
+                if (cache.has(group.path)) continue;
+                if (group.procedural ? curves >= 2 : surfaces >= 2) continue;
+                if (group.procedural) curves++; else surfaces++;
+                upcoming.push(group);
+            }
+            if(!upcoming.length)return;
+            reading=true;send({type:"prefetch-state",active:true});
+            let cursor=0;
+            async function lane(){
+                while(cursor<upcoming.length&&!controller.signal.aborted){
+                    const group=upcoming[cursor++];
+                    await loadNode(group.path,group.procedural?procedurals:meshes,controller.signal).catch(()=>{});
+                }
+            }
+            await Promise.all([lane(),lane()]);
+        } finally {
+            if(prefetch===controller)prefetch=null;
+            if(reading)send({type:"prefetch-state",active:false});
+        }
+    }
+
+    async function updateScenes() {
+        if (processing) return;
+        processing = true;
+        try {
+            while (latestScene) {
+                const command = latestScene;
+                const start = performance.now();
+                const detail = command.detail ?? 0;
+                const coverage = expansion >= 4 ? Math.min(8, expansion) : 0;
+                const extraScale = expansion + coverage + detail * Math.min(4, expansion);
+                const close = command.close;
+                const opening = partial;
+                const plan = meshes.plan(projection, command.camera, command.pixels, detail, close?.id, allowObject, opening ? 0 : coverage, command.clip,0,command.aspects,command.minimumPixels);
+                if (opening) plan.groups = plan.groups.slice(0, 12);
+                const retained=resolveResidency(command,plan);
+                const upgrades = close && allowObject(close.id) ? meshes.closeGroups(projection, close.id, memoryGiB,command.aspects) : [];
+                const neighbors = !opening && command.progressive ?
+                    meshes.neighborhoodGroups(projection,plan.closeNeighbors,memoryGiB,command.aspects) : [];
+                for (const group of upgrades) group.upgrade = "focus";
+                for (const group of neighbors) group.upgrade = "neighbor";
+                // Consume overlapping resident nodes before misses evict them.
+                const resident = [], missing = [], target=[];
+                for (const group of plan.groups) {
+                    const containsTarget=close&&[...group.parts.values()].some(part=>part.objectId===close.id);
+                    (containsTarget?target:cache.has(group.path)?resident:missing).push(group);
+                }
+                const primary = target.concat(resident,missing), order = [];
+                // Reserve the first lanes for the target and base together. A
+                // slow surrounding node must not block the first target batch.
+                if(upgrades.length)order.push(upgrades[0]);
+                let focusCursor=upgrades.length?1:0, nearCursor=0;
+                for (let i=0; i<primary.length; i++) {
+                    order.push(primary[i]);
+                    if (i%2===0 && focusCursor<upgrades.length) order.push(upgrades[focusCursor++]);
+                    if (i>=5 && i%4===1 && nearCursor<neighbors.length) order.push(neighbors[nearCursor++]);
+                }
+                order.push(...upgrades.slice(focusCursor),...neighbors.slice(nearCursor));
+                const active = () => command === latestScene;
+                const status = { planned: plan.parts, eligible: plan.eligible, procedural: plan.procedural,
+                    proceduralPlanned: plan.proceduralPlanned, proceduralParts: 0, proceduralTriangles: 0,
+                    proceduralDeferred: 0, proceduralOmitted: 0, proceduralReused: 0, firstProcedural: null,
+                    groups: order.length, completed: 0, parts: 0, triangles: 0, omitted: 0,
+                    errors: 0, hits: 0, bytes: 0, first: null, refinedMeshes: 0, refinedProcedurals: 0, additionalNodes: 0, additionalParts: 0, focusedParts: 0, focusedTriangles: 0,
+                    close: close ?? null, detail, firstDetail:null, neighborParts:0, backgroundParts:0, backgroundTriangles:0,
+                    incremental:retained.incremental,reusedParts:retained.parts.size,newParts:0,uploadedBytes:0 };
+                const deferred = new Map(), pendingNodes = new Map(), focusedReady=new Set();
+                let residentBytes=retained.bytes, backgroundStopped=false;
+                for(const quality of retained.parts.values()){
+                    status.parts++;status.triangles+=quality.triangles;
+                    if(quality.procedural){status.proceduralParts++;status.proceduralTriangles+=quality.triangles;}
+                }
+                send({ type:"scene-start",request:command.request,origin:plan.origin,evicted:retained.evicted,...status });
+
+                function markFocus(group,key,triangles) {
+                    if((group.upgrade==="focus"||close&&key.startsWith(close.id+"/"))&&!focusedReady.has(key)){
+                        focusedReady.add(key);status.focusedParts++;status.focusedTriangles+=triangles;
+                        status.firstDetail??=performance.now()-start;
+                    }
+                }
+
+                function adequate(part,procedure) {
+                    if(!command.progressive)return;
+                    const current=retained.parts.get(geometryKey(part.objectId,part.partId));
+                    if(!current || current.procedural!==!!procedure)return;
+                    return (procedure ? (current.near||!part.near) && current.scale*1.45>=(part.scale??plan.pixelsPerUnit) :
+                        current.triangles>=part.count) ? current : undefined;
+                }
+                function missingParts(group) {
+                    if(!command.progressive)return group;
+                    const parts=new Map();
+                    for(const [id,part] of group.parts){
+                        const current=adequate(part,group.procedural);
+                        if(current){markFocus(group,geometryKey(part.objectId,part.partId),current.triangles);continue;}
+                        parts.set(id,part);
+                    }
+                    return parts.size===group.parts.size?group:{...group,parts};
+                }
+
+                function emit(batch, group, stage = "base") {
+                    if (!batch?.parts) return;
+                    const { vertices, colors, indices, normals, opaque, partBounds, partEnds, objectIds, partIds, aspects } = batch;
+                    const buffers = [vertices.buffer, colors.buffer, indices.buffer, partBounds.buffer, partEnds.buffer, objectIds.buffer, aspects.buffer];
+                    if (partIds) buffers.push(partIds.buffer);
+                    if (normals) buffers.push(normals.buffer);
+                    const bytes=buffers.reduce((total,buffer)=>total+buffer.byteLength,0);
+                    if (stage==="background" && residentBytes+bytes>residencyLimit) {
+                        backgroundStopped=true;return;
+                    }
+                    if(retained.incremental && residentBytes+bytes>residencyLimit+foregroundReserve){
+                        status.capacityLimited=true;return;
+                    }
+                    residentBytes+=bytes;
+                    status.newParts+=batch.parts;status.uploadedBytes+=bytes;
+                    const batchId=command.progressive ? ++nextBatchId : undefined;
+                    const record=command.progressive ? recordBatch(batch,group,plan,bytes) : null;
+                    let replaces=!!group.upgrade;
+                    if(record){
+                        batchCatalog.set(batchId,record);
+                        for(const [key,quality] of record.parts){
+                            const old=retained.parts.get(key);
+                            if(old){
+                                replaces=true;status.parts--;status.triangles-=old.triangles;
+                                if(old.procedural){status.proceduralParts--;status.proceduralTriangles-=old.triangles;}
+                            }
+                            retained.parts.set(key,quality);
+                            markFocus(group,key,quality.triangles);
+                        }
+                    } else if(group.upgrade==="focus"){
+                        status.focusedParts+=batch.parts;status.focusedTriangles+=indices.length/3;
+                    }
+                    if (status.first === null) status.first = performance.now() - start;
+                    status.parts += batch.parts;
+                    status.triangles += indices.length / 3;
+                    const refining=stage!=="base"||!!group.upgrade;
+                    if (group.upgrade && status.firstDetail===null) status.firstDetail=performance.now()-start;
+                    if(group.upgrade==="neighbor") status.neighborParts+=batch.parts;
+                    if (stage==="background") {
+                        status.backgroundParts+=batch.parts;
+                        status.backgroundTriangles+=indices.length/3;
+                    }
+                    if (group.procedural) {
+                        if (status.firstProcedural === null) status.firstProcedural = performance.now() - start;
+                        status.proceduralParts += batch.parts;
+                        status.proceduralTriangles += indices.length / 3;
+                        if (refining) status.refinedProcedurals += batch.parts;
+                    } else if (refining) status.refinedMeshes += batch.parts;
+                    send({ type: "scene-batch", request: command.request,
+                        batch:{vertices,colors,indices,normals,opaque,partBounds,partEnds,objectIds,partIds,aspects,
+                            bounds:record?.bounds.map((v,i)=>v-plan.origin[i%3])},batchId,status,refining,
+                        upgrade:replaces,early:!!group.upgrade&&command.progressive},buffers);
+                }
+
+                function reportOmissions(batch, group) {
+                    status.omitted += batch.omitted;
+                    if (!group.procedural) return;
+                    status.proceduralOmitted += batch.omitted;
+                    status.proceduralReused += batch.reused;
+                    if (batch.lastError) {
+                        const uid=batch.rejectedPart!=null?projection.catalog.info(batch.rejectedPart).uid:"";
+                        status.lastError = `${group.path} · ${uid} · ${batch.lastError}`;
+                    }
+                }
+
+                async function loadGroups(groups, stage = "base") {
+                    let cursor = 0;
+                    async function lane() {
+                        while (active() && !backgroundStopped && cursor < groups.length) {
+                            let group=missingParts(groups[cursor++]);
+                            if(!group.parts.size){status.completed++;continue;}
+                            const reader = group.procedural ? procedurals : meshes;
+                            let batch;
+                            try {
+                                let loading=pendingNodes.get(group.path);
+                                if(!loading) {
+                                    loading=loadNode(group.path,reader,command.controller?.signal)
+                                        .finally(()=>pendingNodes.delete(group.path));
+                                    pendingNodes.set(group.path,loading);
+                                }
+                                const { node, hit } = await loading;
+                                if (!active()) return;
+                                status.hits += Number(hit);
+                                if (!hit) status.bytes += node.compressed;
+                                group=missingParts(group);
+                                if(!group.parts.size){status.completed++;continue;}
+                                batch = reader.pack(node, group, plan);
+                                reportOmissions(batch, group);
+                                if (batch.deferred?.size) {
+                                    if (stage==="base") deferred.set(group.path, batch.deferred);
+                                    status.proceduralDeferred += batch.deferred.size;
+                                }
+                                if (stage==="extra") {
+                                    status.additionalNodes++;
+                                    status.additionalParts += batch.parts;
+                                }
+                            } catch (error) {
+                                if (!active()) return;
+                                status.errors++;
+                                status.omitted += group.parts.size;
+                                if (group.procedural) status.proceduralOmitted += group.parts.size;
+                                status.lastError = `${group.path} · ${error.message}`;
+                            }
+                            status.completed++;
+                            emit(batch,group,stage);
+                            if (stage==="background") await pause(0);
+                        }
+                    }
+                    await Promise.all(Array.from({ length: Math.min(command.workers, groups.length) }, lane));
+                }
+
+                await loadGroups(order);
+                if (!active()) continue;
+                const base = { elapsed: performance.now() - start, parts: status.parts,
+                    proceduralParts: status.proceduralParts, bytes: status.bytes };
+                send({ type: "scene-base", request: command.request, base, ...status });
+                if (opening) {
+                    send({ type: "scene-end", request: command.request, elapsed: performance.now() - start, base, ...status });
+                    latestScene = null;
+                    continue;
+                }
+                // Present a complete base before starting additions or switching to a new camera request.
+                await pause(32);
+                if (!active()) continue;
+                const residentRefinements = meshes.refinementGroups(plan.meshDeferred.filter(({part})=>!adequate(part,false)), path => cache.has(path),
+                    expansion * 35_000, expansion * 200);
+                const jobs = [];
+                for (const group of plan.groups) {
+                    const node = cache.get(group.path);
+                    if (!node) continue;
+                    const parts = group.procedural ? deferred.get(group.path) : residentRefinements.get(group.path)?.parts;
+                    if (parts) jobs.push({ path: group.path, procedural: group.procedural, parts });
+                }
+                if (jobs.length) {
+                    let remainingCurves = expansion * 47_500;
+                    for (const candidate of jobs) {
+                        if (!active()) break;
+                        const job=missingParts(candidate);
+                        if(!job.parts.size)continue;
+                        if (job.procedural && remainingCurves === 0) continue;
+                        const node = cache.get(job.path);
+                        if (!node) continue;
+                        try {
+                            const reader = job.procedural ? procedurals : meshes;
+                            const batch = reader.pack(node, { ...job, triangleLimit: remainingCurves, refining: true }, plan);
+                            reportOmissions(batch, job);
+                            if (job.procedural) {
+                                remainingCurves -= batch.indices.length / 3;
+                                status.proceduralDeferred -= job.parts.size - batch.deferred.size;
+                            }
+                            emit(batch, job, "resident");
+                        } catch (error) {
+                            status.lastError = `${job.path} · ${error.message}`;
+                            status.omitted += job.parts.size;
+                        }
+                        await pause(0);
+                    }
+                }
+                if (!active()) continue;
+                // A separate, bounded pass also loads visible nodes that did not fit in the base.
+                const nextMeshes = [...meshes.refinementGroups(plan.meshExtra.filter(({part})=>!adequate(part,false)), () => true,
+                    extraScale * 30_000, extraScale * 190, 4 + extraScale * 3).values()];
+                const nextCurves = [];
+                const curveLimit = extraScale * 240;
+                let remaining = curveLimit;
+                const faces = extraScale * 30_000;
+                for (const group of plan.curveExtra) {
+                    if (!remaining || nextCurves.length === 2 + extraScale * 2) break;
+                    const parts = new Map();
+                    const count = Math.min(remaining, 110, group.parts.size);
+                    for (const pair of group.parts) {
+                        if(!adequate(pair[1],true))parts.set(...pair);
+                        if (parts.size === count) break;
+                    }
+                    if(parts.size)nextCurves.push({ ...group, parts, triangleLimit: Math.floor(faces * parts.size / curveLimit) });
+                    remaining -= parts.size;
+                }
+                const extra = [];
+                for (let i = 0; i < Math.max(nextMeshes.length, nextCurves.length); i++) {
+                    if (nextMeshes[i]) extra.push(nextMeshes[i]);
+                    if (nextCurves[i]) extra.push(nextCurves[i]);
+                }
+                status.groups += extra.length;
+                await loadGroups(extra, "extra");
+                if (!active()) continue;
+                const foregroundElapsed=performance.now()-start;
+                const backgroundPending=command.progressive&&residentBytes<residencyLimit;
+                send({ type:"scene-end", request:command.request, elapsed:foregroundElapsed, base,...status,backgroundPending });
+                if(publishCatalog){
+                    setTimeout(publishCatalog,250);
+                    publishCatalog=null;
+                }
+                if (backgroundPending) {
+                    // A moving camera can supersede this pass before it scans the wider view.
+                    await pause(180);
+                    if (!active()) continue;
+                    const expanded=meshes.plan(projection,command.camera,command.pixels,0,undefined,allowObject,0,command.clip,
+                        Math.min(60_000,12_000+expansion*6000),command.aspects,command.minimumPixels);
+                    const backlog=meshes.backgroundGroups(expanded,part=>retained.parts.has(geometryKey(part.objectId,part.partId)));
+                    function reportBackground(done) {
+                        send({type:"scene-background",request:command.request,backgroundDone:done,
+                            backgroundPending:!done,backgroundElapsed:performance.now()-start-foregroundElapsed,
+                            backgroundParts:status.backgroundParts,backgroundTriangles:status.backgroundTriangles,
+                            backgroundOmitted:status.omitted,backgroundErrors:status.errors,backgroundBytes:residentBytes,
+                            backgroundLimited:backgroundStopped,parts:status.parts,triangles:status.triangles,proceduralParts:status.proceduralParts,
+                            newParts:status.newParts,uploadedBytes:status.uploadedBytes});
+                    }
+                    for(const wave of backlog) {
+                        if (!active() || backgroundStopped) break;
+                        await loadGroups(wave,"background");
+                        if (!active()) break;
+                        reportBackground(false);
+                    }
+                    if(active())reportBackground(true);
+                }
+                if (active()) latestScene = null;
+            }
+        } finally { processing = false; }
+    }
+
+    function estimateGround(groundProjection, viewport) {
+        const { frame, axis, catalog } = groundProjection;
+        const representative = planner.fitCamera(frame, viewport.width, viewport.height);
+        const visible = planner.visible(groundProjection, representative, 0, 32);
+        const heights = [];
+        for (const item of visible.items) {
+            if (!(item.flags & 1)) continue;
+            const chunk = catalog.chunks[item.id >>> 16], at = (item.id & 65535) * 6 + 3 - axis;
+            const size = Math.min(item.x1 - item.x0, item.y1 - item.y0);
+            if (size >= 10 && chunk.bounds[at + 3] - chunk.bounds[at] <= size * .1) heights.push(chunk.bounds[at + 3]);
+        }
+        heights.sort((a, b) => a - b);
+        return heights[Math.floor(heights.length * .25)] ?? catalog.extent[3 - axis];
+    }
+
+    function announce(view, start, viewport,stamp,indexCache=false) {
+        projection = view;
+        const {catalog}=view;
+        uidBuckets = null;
+        partial = false;
+        send({ type: "ready", aspects:[...catalog.aspects], objects: catalog.count, parts: catalog.parts, procedural: catalog.procedural,
+            frame: projection.frame, ground: estimateGround(projection, viewport), axis: projection.axis, extent: Array.from(catalog.extent),
+            geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache });
+    }
+
+    function sendView(type, request, view, extra = {}) {
+        const packed = planner.packView(view);
+        send({ type, request, ...packed, ...extra }, [packed.coords.buffer, packed.ids.buffer, packed.types.buffer]);
+    }
+
+    self.onmessage = async event => {
+        const command = event.data;
+        try {
+            if (command.type === "open") {
+                const start = performance.now();
+                remote = command.remote ?? null;
+                const indexCache=createCatalogCache(model);
+                const stamp=remote?.stamp;
+                const compressed=typeof CompressionStream==="function";
+                const file=remote&&stamp?remote.base+(compressed?"catalog-gzip-v1":"catalog-v1"):null;
+                const headers=file?{"X-PlantaMinima-Session":remote.session,"X-PlantaMinima-Index":stamp}:null;
+                const previewFile=file?remote.base+"catalog-preview-v1":null;
+                let previewShown=false, previewPayload;
+                function publishPreview(view,parsed,continued,initial){
+                    const {catalog}=view;
+                    const camera=planner.fitCamera(view.frame,command.width,command.height);
+                    sendView("preview",0,planner.visible(view,camera,command.pixels),
+                        {camera,frame:view.frame,parsed,continued,elapsed:performance.now()-start,axis:view.axis,
+                            geometry:!!initial,ground:estimateGround(view,command),extent:Array.from(catalog.extent)});
+                }
+                if(file&&command.retainGeometry&&memoryGiB>=4) {
+                    try {
+                        const readCached=async (address,limit)=>{
+                            const cached=await fetch(address,{headers,mode:"same-origin",redirect:"error"});
+                            const length=+cached.headers.get("Content-Length");
+                            if(!cached.ok||length<8||length>limit)return null;
+                            if(cached.headers.get("Content-Encoding")!=="gzip")return indexCache.decode(await cached.arrayBuffer());
+                            let bytes=0;
+                            const bounded=cached.body.pipeThrough(new TransformStream({
+                                transform(chunk,controller){
+                                    bytes+=chunk.byteLength;
+                                    if(bytes>limit)throw new Error("El catálogo descomprimido excede su límite.");
+                                    controller.enqueue(chunk);
+                                }
+                            }));
+                            return indexCache.decode(await new Response(bounded).arrayBuffer());
+                        };
+                        const early=command.quiet?null:await readCached(previewFile,16*1024*1024);
+                        if(early){
+                            projection=early;partial=true;previewShown=true;
+                            publishPreview(early,early.catalog.count,false,true);
+                        }
+                        const saved=(early||command.quiet)?await readCached(file,indexCache.limit):null;
+                        if(saved){
+                            if(!command.expectedStamp||command.expectedStamp===stamp){
+                                announce(saved,start,command,stamp,true);
+                                return;
+                            }
+                        }
+                    } catch { /* The source remains authoritative if a cached catalog is unavailable. */ }
+                }
+                let readStamp=stamp;
+                const decode = async file => {
+                    if(command.expectedStamp&&file.stamp!==command.expectedStamp)throw new Error("La revisión cambió durante la apertura.");
+                    readStamp=file.stamp??stamp;
+                    const result = await model.readModel(file.stream(), {
+                        retainGeometry: command.retainGeometry,
+                        extendedPreview:remote?.network===true,
+                        progress: stats => send({ type: "progress", ...stats }),
+                        preview: (sample, parsed, initial, continued) => {
+                            if(command.quiet||(!continued&&previewShown))return;
+                            const provisional = planner.buildProjection(sample);
+                            if (initial) {
+                                projection = planner.buildProjection(initial,continued?(projection?.axis??provisional.axis):provisional.axis);
+                                partial = true;
+                                if(!previewShown&&previewFile&&memoryGiB>=4)previewPayload=indexCache.encode(projection);
+                            }
+                            previewShown=true;
+                            publishPreview(provisional,parsed,continued,initial);
+                        }
+                    });
+                    if (result.stats.bytes !== file.size) throw new Error("La longitud leída difiere del archivo elegido.");
+                    return result;
+                };
+                let result;
+                if(!remote)result=await decode(command.file);
+                else {
+                    const delays=remote.network&&!command.quiet?[0,300,900,2000]:[0];
+                    for(const delay of delays){
+                        if(delay){send({type:"source-retry"});await pause(delay);}
+                        try { result=await decodeRemote(command.file.url,decode);break; }
+                        catch(error){if(delay===delays.at(-1))throw error;}
+                    }
+                }
+                const projected=planner.buildProjection(result.catalog);
+                announce(projected,start,command,readStamp);
+                if(file&&command.retainGeometry&&!command.video&&readStamp&&memoryGiB>=4){
+                    publishCatalog=async()=>{
+                        try {
+                            const payload=indexCache.encode(projected);
+                            const put=(address,body)=>fetch(address,{method:"PUT",headers:{...headers,"X-PlantaMinima-Index":readStamp},
+                                mode:"same-origin",redirect:"error",body});
+                            if(previewPayload?.size<=16*1024*1024)await put(previewFile,previewPayload);
+                            if(payload){
+                                const saved=compressed?await new Response(payload.stream().pipeThrough(new CompressionStream("gzip"))).blob():payload;
+                                const response=await put(file,saved);
+                                send({type:"index-saved",saved:response.ok,status:response.status});
+                            }
+                        }catch{send({type:"index-saved",saved:false});}
+                    };
+                }
+            } else if(command.type==="clear-derived"&&remote){
+                await procedurals.clearPersistent(remote.base.split("/").at(-2)+"/").catch(()=>{});
+            } else if (command.type === "node-response") {
+                const pending = pendingFiles.get(command.request);
+                if (pending) {
+                    pendingFiles.delete(command.request);
+                    if (command.file) pending.resolve(command.file);
+                    else pending.reject(new Error(command.error));
+                }
+            } else if (command.type === "prefetch") {
+                await warmNodes(command);
+            } else if (command.type === "scene" && projection?.catalog.geometryRows) {
+                prefetch?.abort();
+                latestScene?.controller?.abort();
+                command.controller = new AbortController();
+                latestScene = command;
+                await updateScenes();
+            } else if (command.type === "scene-cancel") {
+                latestScene?.controller?.abort();
+                latestScene = null;
+            } else if (command.type === "view" && projection) {
+                sendView("view", command.request, planner.visible(projection, command.camera, command.pixels, undefined, allowObject));
+            } else if(command.type==="review-spatial"&&projection&&!partial){
+                const {catalog,axis}=projection, world=[0,axis,3-axis], values=[];
+                for(const id of command.ids.slice(0,65536)){
+                    if(!Number.isInteger(id)||id<0||id>=catalog.count)continue;
+                    const chunk=catalog.chunks[id>>>16], slot=id&65535, at=slot*6, box=chunk.bounds;
+                    values.push([id,[...world.map(i=>box[at+i]),...world.map(i=>box[at+i+3]),!!(chunk.flags[slot]&2)]]);
+                }
+                send({type:"review-spatial-result",ticket:command.ticket,values});
+            } else if (command.type === "review-native-parts" && projection && !partial) {
+                const rows=[];
+                for(const uid of command.uids){const id=findUidId(uid,true);if(id<0)continue;
+                    projection.catalog.geometryParts(id,(row,at,aspect)=>rows.push([uid,row[at],row[at+6]>>>31?21:20,aspect]));}
+                send({type:"review-identity",ticket:command.ticket,values:rows});
+            } else if (command.type === "review-identity" && projection && !partial) {
+                const { catalog }=projection;
+                const values=command.values.map(value=>command.resolve ? findUid(value,command.values.length>4)?.id??null :
+                    Number.isInteger(value)&&value>=0&&value<catalog.count?catalog.info(value).uid:null);
+                send({type:"review-identity",ticket:command.ticket,values});
+            } else if (command.type === "review-data" && projection && !partial) {
+                try { await reviewAttributes(command); }
+                catch(error) { send({type:"review-error",ticket:command.ticket,message:error.message}); }
+            } else if (command.type === "review-cancel") {
+                reviewJob?.abort();
+            } else if (command.type === "common-cancel") {
+                common = null;
+            } else if (command.type==="custom-definitions" && projection){
+                const engine=createFilterEngine();
+                for(const key of recentQueries.keys())if(key.startsWith('["attribute",'))recentQueries.delete(key);
+                customDefinitions=command.definitions.map(item=>({...item,field:item.field.toLowerCase(),accept:item.filter?engine.compile(item.filter).test:()=>true}));
+            } else if (command.type === "object" && projection) {
+                common = null;
+                const { ticket, id } = command;
+                const object = projection.catalog.info(id);
+                send({ type: "object", ticket, object, axis: projection.axis });
+                if (!object || !command.attributes) return;
+                try {
+                    const values = await attributes.lookup(object.uid);
+                    send({ type: "object-attributes", ticket, values:values.concat(customProperties(object.uid,values)) });
+                } catch {
+                    send({ type: "object-attributes", ticket, unavailable: true });
+                }
+            } else if (command.type === "visibility") {
+                omit = new Set(command.hidden);
+                isolated = command.isolated ? new Set(command.isolated) : null;
+            } else if (command.type === "common" && projection) {
+                await commonAttributes(command);
+            } else if (command.type === "search-cancel") {
+                search?.abort();
+            } else if ((command.type === "search-attributes" || command.type === "search-uids" || command.type === "search-attribute-value") && projection && !partial) {
+                try { await (command.type === "search-uids" ? searchUids(command) : searchAttributes(command)); }
+                catch (error) { send({ type: command.attribute ? "attribute-error" : "search-error", ticket: command.ticket, message: error.message }); }
+            } else if (command.type === "select-search" && searchResult?.ticket === command.ticket) {
+                const ids = Uint32Array.from(searchResult.ids);
+                send({ type: "search-selection", ticket: command.ticket, ids }, [ids.buffer]);
+            }
+        } catch (error) {
+            send({ type: "error", stage: command.type, message: error.message || String(error) });
+        }
+    };
+}
+
+if(typeof module==="object"&&module.exports)module.exports=createSearchPreview;

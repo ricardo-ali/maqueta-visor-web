@@ -1,0 +1,13 @@
+Texturas: ambientCG / Lennart Demes. CC0 1.0 Universal.
+https://docs.ambientcg.com/license/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+El proveedor permite copiar, modificar y redistribuir sus recursos, incluso
+comercialmente, sin solicitar permiso ni exigir atribución. Se conserva este
+reconocimiento voluntario. La licencia MIT del código no sustituye a CC0.
+
+Se extrajo exclusivamente el mapa *_Color.jpg de cada descarga oficial 1K-JPG
+y se convirtió a PNG RGB sin modificar dimensiones ni componer bordes. El
+renderer lo reduce a su atlas existente de 256² con mipmaps y GL_REPEAT.
+Los nombres españoles son categorías de uso; no certifican una región ni
+una composición física. El JSON adjunto identifica cada fuente exacta.

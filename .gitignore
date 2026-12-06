@@ -1,0 +1,7 @@
+/configuracion.local.json
+/cache/
+/modelos/
+/node_modules/
+*.tmp
+*.pmraw
+*.bytes

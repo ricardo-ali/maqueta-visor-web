@@ -1,4 +1,4 @@
-async function recordReviewVideo({views,options,signal,progress,file,source,workerSource}) {
+async function recordReviewVideo({views,options,signal,progress,file,source,workerSource,catalogSnapshot}) {
     if(!file||!source)throw new Error("Abrí la carpeta del modelo para exportar el recorrido.");
     const viewport={width:Math.round(options.w),height:Math.round(options.h),ratio:1};
     const {fps,timeline}=options;
@@ -13,7 +13,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const worker=new Worker(url);URL.revokeObjectURL(url);
     const cancelled=()=>{if(signal.aborted)throw new DOMException("Exportación cancelada.","AbortError");};
     let waiting, next=0, baseOrigin, origin, encoder;
-    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0;
+    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0, preparedMeshHits=0;
     const maxBytes=Math.min(400,Math.max(128,(navigator.deviceMemory||4)*55))*1024*1024;
     const collected=new Set(), best=new Map();
 
@@ -93,8 +93,9 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality});
         const indexStart=performance.now();
         progress("Preparando el índice para el video…");
-        const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,
+        const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,catalogSnapshot,
             quiet:true,video:true,...viewport,pixels:5},"ready");
+        renderer.aspectNames(new Map(model.aspects??[]));
         const indexMs=performance.now()-indexStart;
         const prepared=[];
         const cache=new Map();
@@ -106,7 +107,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             }
             return values.map(uid=>cache.get(uid));
         };
-        for(const [index,view] of views.entries()){
+        for(const view of views){
             cancelled();
             const camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true), angles=view.angles;
             const fov=view.appearance?.fov??60, frustum=sceneFrustum(camera,angles,viewport,fov,model.frame);
@@ -124,6 +125,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 partMask:view.partVisibility?{defaultVisible:view.partVisibility.defaultVisible,exceptions:await parts(view.partVisibility.exceptions)}:null, lines:view.selectionBounds && (!view.appearance?.selectionMode || view.appearance?.selectionMode==="box")
                     ?boxSegments(view.selectionBounds,[240,33,40],4):undefined});
         }
+        await renderer.warmMaterials(prepared.flatMap(view=>[...new Set(view.paint.values())]));
         let until=-1, signature;
         async function prepareSegment(first){
             const start=performance.now();
@@ -138,8 +140,9 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 baseOrigin=null;totalBytes=0;overflow=false;
                 collected.clear();best.clear();
                 for(const {camera,frustum,disabled,minimumPixels} of scenes.values()){
-                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,
+                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,video:true,
                         aspects:disabled,minimumPixels},"scene-end");
+                    preparedMeshHits+=done.preparedMeshHits??0;
                     if(overflow)break;
                     if(!done.parts&&done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
                 }
@@ -155,7 +158,8 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 return true;
             }
         }
-        let index=0, elapsed=0, active, reportAt=0, date, previousDate, dateFrame=0, colors, lastStatic, tiled, order, staticCopy;
+        let index=0, elapsed=0, active, reportAt=0, date, dateFrame=0, colors, lastStatic, tiled, temporalPass, staticCopy;
+        const events=timeline&&(timeline.events??createTimelineEvents(timeline.tasks));
         const fadeFrames=Math.ceil(timelineFadeSeconds*fps);
         const endFade=timeline?.smooth?Math.min(frameCount-1,fadeFrames):0;
         for(let n=0;n<frameCount;n++){
@@ -174,30 +178,32 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             if(timeline){
                 const progress=Math.min(1,n/Math.max(1,frameCount-1-endFade)), days=(timeline.end-timeline.start)/reviewDay;
                 const now=timeline.start+Math.floor(days*progress)*reviewDay;
-                if(now!==date){
-                    previousDate=date??now;date=now;dateFrame=n;
+                const previousDate=date??now, changed=!temporalPass||events.epoch(previousDate)!==events.epoch(now);
+                date=now;
+                if(changed){
+                    dateFrame=n;
                     const eye=viewRay(current.camera,current.angles,appearance.fov,viewport,viewport.width/2,viewport.height/2).origin;
-                    timeline.eye=eye;
-                    order=timeline.smooth&&previousDate!==date?timelineOrder(timeline.tasks,previousDate,date,timeline.geometry,eye):null;
+                    temporalPass=timelinePass(timeline.tasks,{...timeline,eye},events,previousDate,date,timeline.smooth);
                 }
-                const mix=order?.size?Math.min(1,(n-dateFrame)/fadeFrames):1;
-                if(dateFrame===n||order?.size&&n-dateFrame<=fadeFrames){
-                    const snapshot=timelineSnapshot(timeline.tasks,timeline,date,previousDate,mix,order);
+                const mix=temporalPass.animated?Math.min(1,(n-dateFrame)/fadeFrames):1;
+                if(changed||temporalPass.animated&&n-dateFrame<=fadeFrames){
+                    const snapshot=temporalPass.at(mix);
                     renderer.setStyles(new Map([...view.paint,...snapshot.colors]),view.neutralCustom);
                     renderer.visibility(new Set([...view.hide,...snapshot.hidden]),view.only);
                 }
             }
-            const stationary=!blend&&!timeline&&!tiled&&appearance.background!=="clouds"?view:null;
+            const stableTimeline=timeline&&(!temporalPass.animated||n-dateFrame>=fadeFrames);
+            const stationary=!blend&&(!timeline||stableTimeline)&&!tiled&&appearance.background!=="clouds"?(temporalPass??view):null;
             if(!stationary||stationary!==lastStatic){
                 renderer.draw(current.camera,current.angles,viewport,appearance,view.groundLevel??model.ground,Infinity,view.modelReach,view.lines,true);
                 g.drawImage(sceneCanvas,0,0);
                 if(options.compass){compass.draw(appearance.compass??"cube",current.angles,true);g.drawImage(compassCanvas,viewport.width-compassWidth,0);}
-                if(stationary&&options.labels){
+                if(stationary&&(options.labels||timeline?.stamp)){
                     if(!staticCopy){staticCopy=document.createElement("canvas");staticCopy.width=viewport.width;staticCopy.height=viewport.height;}
                     staticCopy.getContext("2d").drawImage(target,0,0);
                 }
             }
-            else if(options.labels)g.drawImage(staticCopy,0,0);
+            else if(options.labels||timeline?.stamp)g.drawImage(staticCopy,0,0);
             lastStatic=stationary;
             if(options.labels){
                 const distance=cameraDistance(current.camera,appearance.fov,viewport.width,viewport.height), direction=cameraAxes(current.angles).eye;
@@ -237,7 +243,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         }
         const flushStart=performance.now();
         const result=await encoder.finish();
-        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart});
+        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart,preparedMeshHits});
         return result;
     } finally {
         signal.removeEventListener("abort",onAbort);worker.terminate();

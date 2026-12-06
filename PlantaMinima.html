@@ -126,8 +126,14 @@ dialog::backdrop { background: #15213945; }
 .options, .route-form { display: grid; gap: 10px; }
 .options label, .route-form label { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
 .options .inline:has(input[type="checkbox"]) { justify-content: flex-start; }
-.measurement-settings { display:grid; gap:6px; min-width:0; margin:0; border:1px solid var(--line); border-radius:5px; }
-.measurement-settings legend { font-weight:600; }
+.option-frame { display:grid; gap:6px; min-width:0; margin:0; border:1px solid var(--line); border-radius:5px; }
+.option-frame legend { padding-inline:4px; font-weight:600; }
+.option-frame :is(select,input[type="number"]) { min-width:0; max-width:60%; }
+.option-frame input[type="number"] { width:4.5rem; }
+.option-frame .hint { margin:0; }
+.option-frame .hint:empty { display:none; }
+.option-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.option-actions .hint { flex-basis:100%; }
 input:not([type="checkbox"]), select { border: 1px solid var(--line); border-radius: 5px; background: #fff; padding: 5px 7px; }
 input[type="color"] { width: 44px; height: 30px; }
 .route-form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
@@ -180,7 +186,7 @@ input[type="color"] { width: 44px; height: 30px; }
         </svg></div>
         <div id="walkReticle" aria-hidden="true"></div>
         <div id="zoomRectangle" class="zoom-rectangle" hidden></div>
-        <h1 id="startupTitle">Planta Minima - Versión: 0.9.10</h1>
+        <h1 id="startupTitle">Planta Minima - Versión: 0.9.12</h1>
         <div id="detailLoading" class="detail-loading" role="status" hidden>Cargando…</div>
         <div id="loadBox" class="load-box" hidden>
             <span id="loadText" role="status">Cargando…</span>
@@ -215,37 +221,51 @@ input[type="color"] { width: 44px; height: 30px; }
         </section>
         <section id="panelOptions" role="tabpanel" aria-labelledby="tabOptions" class="tab-page" hidden>
             <div class="options">
-                <label>Al abrir la maqueta<select id="openView"><option value="home">Vista Inicio</option><option value="last">Última vista</option></select></label>
-                <fieldset id="aspectControls" hidden><legend>Geometría visible</legend><div id="aspects"></div></fieldset>
-                <label class="inline"><input id="transparency" type="checkbox"> Mostrar transparencias</label>
-                <label>Brújula<select id="compass"><option value="cube">Cubo</option><option value="needle">Aguja</option><option value="ring">Anillo</option><option value="arrow">Flecha</option></select></label>
-                <label>Fondo<select id="background"><option value="original">Original</option><option value="dark">Oscuro</option><option value="light">Claro</option><option value="sky">Cielo</option><option value="clouds">Cielo nuboso</option></select></label>
-                <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
-                <label class="inline" id="groundColorRow">Color de suelo<input id="groundColor" type="color"></label>
-                <label>Seleccionado<select id="selectionMode"><option value="box">Recuadro rojo</option><option value="red">Por colores · Rojo</option><option value="yellow">Por colores · Amarillo</option><option value="fuchsia">Por colores · Fucsia</option></select></label>
-                <label class="inline"><input type="checkbox" id="selectByPart"> Seleccionar por parte</label>
-                <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
-                <label>Sensibilidad de rueda<select id="wheelGain"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
-                <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
-                <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
-                <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20"></label>
-                <label>Perspectiva<select id="fov"><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option><option value="75">75°</option></select></label>
-                <fieldset class="measurement-settings">
+                <fieldset class="option-frame" id="aspectControls" hidden><legend>Geometría visible</legend><div id="aspects"></div></fieldset>
+                <fieldset class="option-frame">
+                    <legend>Vista</legend>
+                    <label>Al abrir la maqueta<select id="openView"><option value="home">Vista Inicio</option><option value="last">Última vista</option></select></label>
+                    <label class="inline"><input id="transparency" type="checkbox"> Mostrar transparencias</label>
+                    <label class="inline"><input type="checkbox" id="contours"> Contorno</label>
+                    <label>Brújula<select id="compass"><option value="cube">Cubo</option><option value="needle">Aguja</option><option value="ring">Anillo</option><option value="arrow">Flecha</option></select></label>
+                    <label>Fondo<select id="background"><option value="original">Original</option><option value="dark">Oscuro</option><option value="light">Claro</option><option value="sky">Cielo</option><option value="clouds">Cielo nuboso</option></select></label>
+                    <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
+                    <label class="inline" id="groundColorRow">Color de suelo<input id="groundColor" type="color"></label>
+                    <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
+                    <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
+                    <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
+                    <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20"></label>
+                    <label>Perspectiva<select id="fov"><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option><option value="75">75°</option></select></label>
+                </fieldset>
+                <fieldset class="option-frame">
+                    <legend>Selección</legend>
+                    <label>Seleccionado<select id="selectionMode"><option value="box">Recuadro rojo</option><option value="red">Por colores · Rojo</option><option value="yellow">Por colores · Amarillo</option><option value="fuchsia">Por colores · Fucsia</option></select></label>
+                    <label class="inline"><input type="checkbox" id="selectByPart"> Seleccionar por parte</label>
+                    <label>Sensibilidad de rueda<select id="wheelGain"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
+                </fieldset>
+                <fieldset class="option-frame">
                     <legend>Medición</legend>
                     <label>Unidad<select id="measureUnit"><option value="m">Metros</option><option value="mm">Milímetros</option><option value="in">Pulgadas</option><option value="ft">Pies</option></select></label>
                     <label>Decimales<select id="measurePrecision"><option value="2">2</option><option value="3">3</option><option value="6">6</option></select></label>
                 </fieldset>
-                <label class="inline"><input type="checkbox" id="contours"> Contorno</label>
+                <fieldset class="option-frame">
+                    <legend>General</legend>
+                    <div class="option-actions">
+                        <button type="button" id="linkConfig">Abrir Configuración</button>
+                        <button type="button" id="saveConfig">Guardar copia…</button>
+                    </div>
+                    <p id="configStatus" class="hint" role="status"></p>
+                    <div class="option-actions" id="modelMaintenance" hidden>
+                        <button type="button" id="cacheStatus">Consultar caché</button>
+                        <button type="button" id="clearModelCache">Borrar caché de esta maqueta</button>
+                        <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
+                        <p id="modelMaintenanceStatus" class="hint" role="status"></p>
+                    </div>
+                    <button type="button" id="prepareUpdate" hidden>Instalar al cerrar</button>
+                    <button type="button" id="checkUpdate">Buscar Actualización</button>
+                    <p id="updateStatus" class="hint" role="status"></p>
+                </fieldset>
             </div>
-            <div class="dialog-actions config-actions"><button type="button" id="linkConfig">Abrir Configuración</button><button type="button" id="saveConfig">Guardar copia…</button></div>
-            <p id="configStatus" class="hint" role="status"></p>
-            <fieldset class="config-actions" id="modelMaintenance" hidden>
-                <legend>General</legend>
-                <button type="button" id="cacheStatus">Consultar caché</button>
-                <button type="button" id="clearModelCache">Borrar caché de esta maqueta</button>
-                <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
-                <p id="modelMaintenanceStatus" class="hint" role="status"></p>
-            </fieldset>
         </section>
     </aside>
     <div id="toolPopup" class="tool-popup" hidden></div>
@@ -1452,7 +1472,8 @@ function createGeometryRays() {
             if(batch.bounds && entryDistance(batch.bounds,0,start,ray.direction,inverse)>=maximum)continue;
             const addPart=i=>{
                 const end = batch.partEnds[i];
-                if (opaqueOnly && end > batch.opaque || batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6))return;
+                if (opaqueOnly && end > batch.opaque || batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6)||
+                    (opaqueOnly||raster?.showTransparency===false)&&batch.styledTranslucent?.has(i))return;
                 const entry = entryDistance(batch.partBounds, i * 6, start, ray.direction, inverse);
                 if (entry < maximum) candidates.push({ batch, first:i?batch.partEnds[i-1]:0, end, entry, part: i });
             };
@@ -1654,6 +1675,43 @@ function createMeshReader(model, planner, rays) {
         return [...refinementGroups(detailCandidates(projection,objectId,visibleAspects), () => true, triangles, 256, 48).values()];
     }
 
+    function openingGroups(groups,camera,axis){
+        const frustum=camera.frustum;
+        if(!frustum||frustum.parallel||groups.length<6)return groups;
+        const scores=groups.map(group=>{
+            const cells=new Float32Array(24), seen=new Set();
+            for(const part of group.parts.values()){
+                if(seen.has(part.objectId))continue;
+                seen.add(part.objectId);
+                const b=part.bounds, z=3-axis;
+                const x=(b[0]+b[3])*.5-frustum.origin[0], y=(b[axis]+b[axis+3])*.5-frustum.origin[1],
+                    height=(b[z]+b[z+3])*.5-frustum.origin[2];
+                const dot=([a,b,c])=>a*x+b*y+c*height;
+                const depth=dot(frustum.forward);
+                if(depth<=0)continue;
+                const across=dot(frustum.right)/(depth*frustum.horizontal), above=dot(frustum.up)/(depth*frustum.vertical);
+                const column=Math.max(0,Math.min(5,Math.floor((across+1)*3)));
+                const row=Math.max(0,Math.min(3,Math.floor((above+1)*2)));
+                const area=Math.log1p((b[3]-b[0]+b[axis+3]-b[axis]+b[z+3]-b[z])*frustum.focal/depth);
+                cells[row*6+column]=Math.max(cells[row*6+column],area);
+            }
+            return {group,cells};
+        });
+        const covered=new Float32Array(24), chosen=[];
+        for(let i=0;i<Math.min(14,groups.length);i++){
+            let best=-1, choice=0;
+            for(const [index,{cells}] of scores.entries()){
+                let score=0;
+                for(let cell=0;cell<cells.length;cell++)score+=Math.max(0,cells[cell]-covered[cell]);
+                if(score>best){best=score;choice=index;}
+            }
+            const [entry]=scores.splice(i===0?0:choice,1);
+            chosen.push(entry.group);
+            for(let cell=0;cell<covered.length;cell++)covered[cell]=Math.max(covered[cell],entry.cells[cell]);
+        }
+        return chosen.concat(scores.map(entry=>entry.group));
+    }
+
     function neighborhoodGroups(projection, neighbors, availableMemory, visibleAspects) {
         const candidates = neighbors.flatMap(id=>detailCandidates(projection,id,visibleAspects,(fine,base)=>fine<=Math.max(8192,base*6)&&fine<=75_000));
         const triangles = Math.min(600_000, Math.max(90_000, availableMemory * 78_000));
@@ -1837,7 +1895,13 @@ function createMeshReader(model, planner, rays) {
                 indices[ix++] = index + base;
             }
             if (color >>> 24 === 255) opaque = ix;
-            rays.collectBounds(vertices, partBounds, partIndex * 6, base * 3, pos);
+            const [loX,,,hiX]=mesh.bounds, at=partIndex*6;
+            partBounds[at]=loX-scene.origin[0];
+            partBounds[at+1]=mesh.bounds[planar]-scene.origin[1];
+            partBounds[at+2]=mesh.bounds[3-planar]-scene.origin[2];
+            partBounds[at+3]=hiX-scene.origin[0];
+            partBounds[at+4]=mesh.bounds[planar+3]-scene.origin[1];
+            partBounds[at+5]=mesh.bounds[6-planar]-scene.origin[2];
             objectIds[partIndex] = objectId ?? 0xffffffff;
             partIds[partIndex] = partId ?? 0xffffffff;
             aspects[partIndex] = aspect ?? 0;
@@ -1846,7 +1910,7 @@ function createMeshReader(model, planner, rays) {
         return { vertices, colors, indices, opaque, partBounds, partEnds, objectIds, partIds, aspects, parts: entries.length, omitted };
     }
 
-    return { plan, closeGroups, neighborhoodGroups, refinementGroups, backgroundGroups, decodeNode, readNode, pack, key };
+    return { plan, openingGroups, closeGroups, neighborhoodGroups, refinementGroups, backgroundGroups, decodeNode, readNode, pack, key };
 }
 
 if (typeof module === "object" && module.exports) module.exports = createMeshReader;
@@ -2426,6 +2490,68 @@ function createProceduralReader(model, meshes, rays, expansion = 4) {
 
 if (typeof module === "object" && module.exports) module.exports = createProceduralReader;
 
+function createPreparedMeshCache(){
+    const storeName="batches", limit=2*1024*1024, maximum=96;
+    let connection;
+    function open(){
+        if(!globalThis.indexedDB)return Promise.resolve(null);
+        return connection??=new Promise(resolve=>{
+            const request=indexedDB.open("PlantaMinimaPreparedMesh1",1);
+            request.onupgradeneeded=()=>request.result.createObjectStore(storeName,{keyPath:"key"}).createIndex("used","used");
+            request.onsuccess=()=>resolve(request.result);
+            request.onerror=request.onblocked=()=>resolve(null);
+        });
+    }
+    function key(model,path,stamp,group,scene){
+        if(!model||!stamp||group.procedural||group.parts.size>512)return null;
+        let triangles=0;
+        for(const {count} of group.parts.values())triangles+=count;
+        if(triangles<4096||triangles>85000)return null;
+        return `${model}/${path}|${stamp}|${scene.axis}|${scene.origin.join(",")}|`+
+            [...group.parts.values()].map(part=>[part.id,part.partId,part.color,part.count,part.aspect].join(",")).join(";");
+    }
+    async function get(key,group){
+        const db=await open();
+        if(!db)return null;
+        const batch=await new Promise(resolve=>{
+            const request=db.transaction(storeName).objectStore(storeName).get(key);
+            request.onsuccess=()=>resolve(request.result?.batch??null);
+            request.onerror=()=>resolve(null);
+        });
+        if(!batch||!group)return batch;
+        const parts=[...group.parts.values()].sort((a,b)=>(b.color>>>24)-(a.color>>>24));
+        if(parts.length!==batch.partIds.length)return null;
+        for(let i=0;i<parts.length;i++){
+            if(parts[i].partId!==batch.partIds[i])return null;
+            batch.objectIds[i]=parts[i].objectId;
+        }
+        return batch;
+    }
+    function store(db,key,batch){
+        const bytes=[batch.vertices,batch.indices,batch.colors,batch.partBounds,batch.partEnds,batch.objectIds,batch.partIds,batch.aspects]
+            .reduce((total,array)=>total+array.byteLength,0);
+        if(bytes>limit||!batch.parts||batch.omitted)return;
+        const table=db.transaction(storeName,"readwrite").objectStore(storeName);
+        table.put({key,batch,used:Date.now()});
+        const count=table.count();
+        count.onsuccess=()=>{
+            let stale=count.result-maximum;
+            if(stale<=0)return;
+            const request=table.index("used").openCursor();
+            request.onsuccess=()=>{
+                if(request.result&&stale-->0){request.result.delete();request.result.continue();}
+            };
+        };
+        return true;
+    }
+    async function clear(model){
+        const db=await open();
+        if(db)db.transaction(storeName,"readwrite").objectStore(storeName)
+            .delete(IDBKeyRange.bound(model+"/",model+"/\uffff"));
+    }
+    return {open,key,get,store,clear};
+}
+
 function createAttributeReader(model, read) {
     const text = new TextDecoder("utf-8", { fatal: true });
     const mappingFile = "attributeLookupGroups/AttributeLookupMapping.bytes";
@@ -2995,6 +3121,119 @@ function excelFilterXml(root, engine) {
 
 if (typeof module === "object" && module.exports) module.exports = createFilterEngine;
 
+const stylePatterns=new Map([["grava",["#a6947e",1]],["piedra-partida",["#8b877d",2]],["asfalto",["#45484b",3]],
+    ["arena",["#c6ad79",4]],["pasto",["#718345",5]],["bosque",["#4b603b",6]],
+    ["hormigon",["#a8a5a0",7]],["desierto-patagonia",["#b49675",8]]]);
+
+function styleText(value){return String(value??"").trim().toLowerCase();}
+function styleHeading(value){return styleText(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"");}
+
+function spreadsheetStyleRules(rows){
+    const header=Array.from(rows[0]??[],styleHeading);
+    const index=(...names)=>header.findIndex(value=>names.includes(value));
+    const colorColumn=index("color","colour"), conditionColumn=index("condition");
+    const native=conditionColumn>=0&&colorColumn>=0;
+    const attribute=index("atributo"), value=index("valor");
+    if(!native&&(attribute<0||value<0))throw new Error("La hoja de estilos necesita Color y Condition, o Atributo y Valor.");
+    const aspect=index("aspect"), pattern=index("pattern","patron"), size=index("patternsize");
+    const rules=[];
+    for(const [line,row] of rows.entries()){
+        if(!line||!row.some(cell=>String(cell??"").trim()))continue;
+        const where=`Fila ${line+1}`, source=String(row[pattern]??"").trim().replaceAll("\\","/");
+        const name=styleHeading(source.split("/").at(-1)).replace(/\.(png|bmp|jpe?g)$/i,"").replaceAll(" ","-");
+        const preset=stylePatterns.get(name);
+        if(source&&!preset)throw new Error(`${where}. Patrón no disponible: ${source}.`);
+        const writtenSize=String(row[size]??"").trim(), length=writtenSize?Number(writtenSize.replace(",",".")):1;
+        if(preset&&(!Number.isFinite(length)||length<.01||length>10000))throw new Error(`${where}. PatternSize debe estar entre 0,01 y 10.000 m.`);
+        const hex=String(row[colorColumn]??"").trim().replace(/^#/,"");
+        if(native&&!/^(?:[\da-f]{6}|[\da-f]{8})$/i.test(hex))throw new Error(`${where}. Indicá Color como #RRGGBB o #RRGGBBAA.`);
+        const rgba=(/^(?:[\da-f]{6}|[\da-f]{8})$/i.test(hex)?hex:(preset?.[0]??"#8fa1ac").slice(1)).match(/../g).map(pair=>parseInt(pair,16)/255);
+        let clauses;
+        if(native){
+            const condition=String(row[conditionColumn]??"").trim();
+            if(condition.length>4096||/[\u0000-\u001f?<>!|;"'()[\]{}]/.test(condition))throw new Error(`${where}. Condition solo admite atributo=valor y condiciones unidas por &.`);
+            clauses=condition.split("&").map(clause=>{
+                const at=clause.indexOf("="), key=styleText(clause.slice(0,at));
+                if(at<1||!key||key.includes("*")||clause.lastIndexOf("=")!==at)throw new Error(`${where}. Revisá Condition.`);
+                return [key,styleText(clause.slice(at+1))];
+            });
+        }else{
+            if(!styleText(row[attribute]))throw new Error(`${where}. Indicá Atributo.`);
+            clauses=[[styleText(row[attribute]),styleText(row[value])]];
+        }
+        const material=[...rgba.slice(0,3),preset?.[1]??0,rgba[3]??1];
+        if(preset)material[8]=length;
+        if(native&&rgba[3]!=null)material[10]=true;
+        const specific=String(row[aspect]??"").trim();
+        rules.push({clauses,aspect:specific,glob:native,style:material});
+    }
+    if(!rules.length)throw new Error("La hoja no contiene reglas aplicables.");
+    return {rules,first:native};
+}
+
+async function readSpreadsheetStyles(file){
+    let rows=await workbookRows(file);
+    if(!rows[0]?.some(value=>["condition","atributo"].includes(styleHeading(value)))&&/\.(xlsx|xml)$/i.test(file.name??"")){
+        const [named]=await workbookRows(file,["Reglas"]);
+        if(named?.length)rows=named;
+    }
+    return spreadsheetStyleRules(rows);
+}
+
+function compileSpreadsheetStyles(rules,first){
+    const fields=new Set(), literal=new Map(), general=[];
+    rules.forEach(({clauses,aspect,glob},id)=>{
+        const terms=clauses.map(([field,value])=>{
+            fields.add(field);
+            if(!glob||!value.includes("*"))return {field,value};
+            const match=createFilterEngine().textMatch(value.replaceAll("%","\u0001"));
+            const memo=new Map();
+            return {field,test:actual=>{
+                if(actual==null)return false;
+                if(memo.has(actual))return memo.get(actual);
+                const result=match(actual.replaceAll("%","\u0001"));
+                if(memo.size<4096)memo.set(actual,result);
+                return result;
+            }};
+        });
+        const entry={id,aspect,terms};
+        const anchor=terms.find(term=>!term.test);
+        if(!anchor){general.push(entry);return;}
+        let values=literal.get(anchor.field);
+        if(!values)literal.set(anchor.field,values=new Map());
+        const matches=values.get(anchor.value)??[];
+        if(!matches.length)values.set(anchor.value,matches);
+        matches.push(entry);
+    });
+    function match(row){
+        let matches;
+        function check({id,aspect,terms}){
+            if(terms.every(term=>term.test?term.test(row[term.field]):row[term.field]===term.value)){
+                matches??=Object.create(null);
+                const old=matches[aspect];
+                if(old===undefined||(first?id<old:id>old))matches[aspect]=id;
+            }
+        }
+        for(const [field,table] of literal)for(const entry of table.get(row[field])??[])check(entry);
+        for(const entry of general)check(entry);
+        return matches?Object.values(matches).sort((a,b)=>first?a-b:b-a):null;
+    }
+    return {fields,match};
+}
+
+function aspectStyleRows(rows){
+    if(rows.length===1&&rows[0][0]==="")return rows[0][1];
+    const wrapper=[0,0,0,0,1];wrapper[9]=rows;
+    return wrapper;
+}
+
+function materialForAspect(value,aspect,id){
+    if(!value?.[9])return value;
+    for(const [name,material] of value[9])if(name===""||name===aspect||name===id)return material;
+}
+
+if(typeof module==="object"&&module.exports)module.exports={spreadsheetStyleRules,compileSpreadsheetStyles,aspectStyleRows,materialForAspect};
+
 function createFilterDialog(engine, apply) {
     const get = id => document.getElementById(id);
     const dialog = get("filterDialog"), tree = get("filterTree");
@@ -3172,6 +3411,10 @@ function runViewerWorker() {
     const cacheLimit = Math.min(224, Math.max(40, memoryGiB * 28)) * 1024 * 1024;
     const expansion = Math.min(8, Math.max(1, memoryGiB));
     const procedurals = createProceduralReader(model, meshes, rays, expansion);
+    const preparedMeshes=createPreparedMeshCache();
+    const preparedKeys=new Set();
+    let preparedDisk, reusePrepared=false, modelKey="";
+    let revisionStamp;
     let fileRequest = 0, cacheBytes = 0, latestScene = null, processing = false, publishCatalog;
     const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
     const batchCatalog = new Map();
@@ -3683,6 +3926,31 @@ function runViewerWorker() {
         const controller = new AbortController();
         reviewJob = controller;
         const { signal } = controller, { ticket, rules, fields, selected, filter, classify, profile } = command;
+        if(command.styleRules){
+            const matcher=compileSpreadsheetStyles(command.styleRules,command.first), matches=[];
+            if(matcher.fields.size===1&&matcher.fields.has("uid")&&command.styleRules.every(rule=>rule.clauses.every(([,value])=>!rule.glob||!value.includes("*")))){
+                for(const uid of new Set(command.styleRules.flatMap(rule=>rule.clauses.map(([,value])=>value)))){
+                    const id=findUidId(uid,command.styleRules.length>4), matched=matcher.match({uid});
+                    if(id>=0&&matched)matches.push([id,matched]);
+                }
+                send({type:"review-result",ticket,matches,errors:0});
+                return;
+            }
+            let reviewMatched,errors=0,last=performance.now();
+            await attributes.scan({fields:matcher.fields,test:row=>{
+                reviewMatched=matcher.match(row);
+                return !!reviewMatched;
+            },onMatch:uid=>{
+                const id=findUidId(uid,true);
+                if(id>=0)matches.push([id,reviewMatched]);
+            }},signal,(_,read,total,failed)=>{
+                errors=failed;
+                const now=performance.now();
+                if(now-last>250){last=now;send({type:"review-progress",ticket,read,total});}
+            },remote?.network?3:2,null,remote?.network?(ids,signal)=>bundleAttributes(ids,signal):undefined);
+            if(!signal.aborted)send({type:"review-result",ticket,matches,errors});
+            return;
+        }
         const normalize = value => String(value ?? "").trim().toLowerCase();
         const links = new Map(), counts = new Map(), matches = [];
         rules?.forEach(({field,value}, id) => {
@@ -3851,6 +4119,7 @@ function runViewerWorker() {
                 const close = command.close;
                 const opening = partial;
                 const plan = meshes.plan(projection, command.camera, command.pixels, detail, close?.id, allowObject, opening ? 0 : coverage, command.clip,0,command.aspects,command.minimumPixels);
+                if(opening&&projection.catalog.count>=128000)plan.groups=meshes.openingGroups(plan.groups,command.camera,plan.axis);
                 if (opening) plan.groups = plan.groups.slice(0, projection.catalog.count>=128000?18:12);
                 const retained=resolveResidency(command,plan);
                 const upgrades = close && allowObject(close.id) ? meshes.closeGroups(projection, close.id, memoryGiB,command.aspects) : [];
@@ -4013,7 +4282,20 @@ function runViewerWorker() {
                                 if (!hit) status.bytes += node.compressed;
                                 group={...missingParts(group),stamp:node.stamp};
                                 if(!group.parts.size){status.completed++;continue;}
-                                batch = reader.pack(node, group, plan);
+                                const diskKey=preparedDisk&&!opening&&stage!=="background"&&(detail>0||command.video)&&
+                                    preparedMeshes.key(modelKey,group.path,node.stamp,group,plan);
+                                if(diskKey&&(reusePrepared||preparedKeys.has(diskKey)))batch=await preparedMeshes.get(diskKey,group).catch(()=>null);
+                                if(!active())return;
+                                if(batch)status.preparedMeshHits=(status.preparedMeshHits??0)+1;
+                                else{
+                                    batch=reader.pack(node,group,plan);
+                                    if(diskKey)try{
+                                        if(preparedMeshes.store(preparedDisk,diskKey,batch)){
+                                            if(preparedKeys.size>=96)preparedKeys.delete(preparedKeys.values().next().value);
+                                            preparedKeys.add(diskKey);
+                                        }
+                                    }catch{}
+                                }
                                 reportOmissions(batch, group);
                                 if(group.refresh&&batch.omitted)status.refreshErrors++;
                                 if (batch.deferred?.size) {
@@ -4175,9 +4457,11 @@ function runViewerWorker() {
 
     function announce(view, start, viewport,stamp,indexCache=false,indexPhases) {
         projection = view;
+        revisionStamp=stamp;
         const {catalog}=view;
         uidBuckets = null;
         partial = false;
+        reusePrepared=indexCache||!!viewport.catalogSnapshot;
         send({ type: "ready", aspects:[...catalog.aspects], objects: catalog.count, parts: catalog.parts, procedural: catalog.procedural,
             frame: projection.frame, ground: estimateGround(projection, viewport), axis: projection.axis, extent: Array.from(catalog.extent),
             geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache,indexPhases });
@@ -4194,7 +4478,16 @@ function runViewerWorker() {
             if (command.type === "open") {
                 const start = performance.now();
                 remote = command.remote ?? null;
+                modelKey=remote?.base.split("/").at(-2)??"";
+                if(modelKey&&memoryGiB>=4)preparedMeshes.open().then(db=>{preparedDisk=db;}).catch(()=>{});
                 const indexCache=createCatalogCache(model);
+                if(command.video&&command.catalogSnapshot&&memoryGiB>=4&&command.expectedStamp===command.catalogSnapshot.stamp){
+                    try{
+                        const cached=indexCache.decode(await command.catalogSnapshot.payload.arrayBuffer());
+                        announce(cached,start,command,command.catalogSnapshot.stamp,true);
+                        return;
+                    }catch{ /* A failed snapshot can fall through to the same source revision. */ }
+                }
                 const stamp=remote?.stamp;
                 const compressed=typeof CompressionStream==="function";
                 const file=remote&&stamp?remote.base+(compressed?"catalog-gzip-v1":"catalog-v1"):null;
@@ -4290,10 +4583,14 @@ function runViewerWorker() {
                         }catch{send({type:"index-saved",saved:false});}
                     };
                 }
+            } else if(command.type==="review-export-index"){
+                const payload=!partial&&projection&&memoryGiB>=8?createCatalogCache(model).encode(projection):null;
+                send({type:"review-export-index-result",ticket:command.ticket,values:payload?{payload,stamp:revisionStamp}:false});
             } else if(command.type==="check-geometry"){
                 await checkGeometry(command.batches).catch(()=>{});
             } else if(command.type==="clear-derived"&&remote){
-                await procedurals.clearPersistent(remote.base.split("/").at(-2)+"/").catch(()=>{});
+                preparedKeys.clear();
+                await Promise.allSettled([procedurals.clearPersistent(modelKey+"/"),preparedMeshes.clear(modelKey)]);
             } else if (command.type === "node-response") {
                 const pending = pendingFiles.get(command.request);
                 if (pending) {
@@ -4753,9 +5050,16 @@ function createMeshRenderer(canvas, onLost, onRestored) {
     const rays = createGeometryRays();
     let selected = new Set(), hiddenObjects = new Set(), visibleObjects = null, emphasis = false;
     let drawing = 0, selectionColor, styles = new Map(), clip = null, shownAspects=null, selectedParts=null, partMask=null, neutral=false, fades=false;
+    let aspectLabels=new Map();
     let lineVao, lineVertices, lineColors, lineCount = 0, lineIdentity, lineOrigin, materials;
-    const textureSlots = new Set();
+    const textureSlots = new Map();
     let outlineProgram, outlineTarget, outlineLoc;
+    const multiDraw=gl.getExtension("WEBGL_multi_draw");
+    let drawCounts=new Int32Array(64),drawOffsets=new Int32Array(64);
+    const queryOptions=gl.getExtension("WEBGL_debug_renderer_info");
+    const queryHardware=!!queryOptions&&!/software|swiftshader|llvmpipe/i.test(gl.getParameter(queryOptions.UNMASKED_RENDERER_WEBGL));
+    let sceneSerial=0, occlusionKey, occlusionProgram, occlusionRectangle, pendingOcclusion=[],occluded=new Set();
+    let occlusionRefresh=0,occlusionDelay=0,occlusionSince=0;
 
     function compile(type, source) {
         const shader = gl.createShader(type);
@@ -4831,6 +5135,7 @@ in vec3 smoothNormal;
 uniform bool highlight, emphasis, tintSelection, drawLines, useClip;
 uniform vec3 highlightColor;
 uniform vec3 clipMin, clipMax, patternOffset, lightDirection, lightEye;
+uniform float patternScale;
 uniform float ambientLight;
 uniform bool overlayDepth;
 uniform highp sampler2D lineDepth;
@@ -4870,10 +5175,10 @@ void main() {
     }
     vec3 base = style.a >= 0. ? style.rgb : material.rgb;
     if (style.a >= 1.) {
-        vec3 axis = abs(n), coord = surface + patternOffset;
+        vec3 axis = abs(n), coord = surface * patternScale + patternOffset;
         vec2 uv = axis.z >= max(axis.x,axis.y) ? coord.xy : axis.y >= axis.x ? coord.xz : coord.yz;
         vec4 tile = texture(materialTextures, vec3(uv, style.a-1.));
-        if (tile.a > .5) base = mix(tile.rgb, base*(.65+.75*dot(tile.rgb,vec3(.30,.59,.11))),.58);
+        if (tile.a > .5) base *= tile.rgb;
     }
     if(style.a>=0.)base=mix(neutral?vec3(.72):material.rgb,base,styleWeight);
     if(textureMode==1){
@@ -4908,18 +5213,18 @@ void main() {
             highlightColor: uniform("highlightColor"), tintSelection: uniform("tintSelection"), lineViewport: uniform("lineViewport"), useClip: uniform("useClip"),
             lightDirection:uniform("lightDirection"),lightEye:uniform("lightEye"),ambientLight:uniform("ambientLight"),hasNormals:uniform("hasNormals"),
             overlayDepth:uniform("overlayDepth"),lineDepth:uniform("lineDepth"),
-            textureMode:uniform("textureMode"),heightMap:uniform("heightMap"),clipMin: uniform("clipMin"), clipMax: uniform("clipMax"), style: uniform("style"),styleWeight:uniform("styleWeight"),opacity:uniform("opacity"),neutral:uniform("neutral"), revealPlane:uniform("revealPlane"),patternOffset: uniform("patternOffset"), materialTextures:uniform("materialTextures") };
+            textureMode:uniform("textureMode"),heightMap:uniform("heightMap"),clipMin: uniform("clipMin"), clipMax: uniform("clipMax"), style: uniform("style"),styleWeight:uniform("styleWeight"),opacity:uniform("opacity"),neutral:uniform("neutral"), revealPlane:uniform("revealPlane"),patternOffset: uniform("patternOffset"),patternScale:uniform("patternScale"), materialTextures:uniform("materialTextures") };
         gl.activeTexture(gl.TEXTURE1);
         materials=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D_ARRAY,materials);
         gl.texStorage3D(gl.TEXTURE_2D_ARRAY,9,gl.RGBA8,256,256,8);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
         gl.activeTexture(gl.TEXTURE0);textureSlots.clear();
-        for(const item of styles.values())if(item[3]>0)loadMaterial(item[3]-1);
+        for(const item of new Set(styles.values()))prepareMaterial(item);
         lineVao=gl.createVertexArray(); lineVertices=gl.createBuffer(); lineColors=gl.createBuffer();
         lineIdentity=lineOrigin=undefined;
         environment = createEnvironmentRenderer(gl, programFrom, () => { if (pendingFrame) draw(...pendingFrame); });
-        outlineProgram=outlineTarget=undefined;
+        outlineProgram=outlineTarget=occlusionProgram=undefined;
         gl.enable(gl.DEPTH_TEST);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
@@ -5041,17 +5346,34 @@ void main(){
     }
 
     function loadMaterial(index) {
-        if (textureSlots.has(index) || !builtInMaterialTextures[index]) return;
-        textureSlots.add(index);
+        if(textureSlots.has(index))return textureSlots.get(index);
+        if(!builtInMaterialTextures[index])return Promise.resolve();
         const texture=materials, image=new Image();
-        image.onload=()=>{
-            if(materials!==texture||gl.isContextLost())return;
-            gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D_ARRAY,texture);
-            gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,index,256,256,1,gl.RGBA,gl.UNSIGNED_BYTE,image);
-            gl.generateMipmap(gl.TEXTURE_2D_ARRAY);gl.activeTexture(gl.TEXTURE0);
-            if(pendingFrame)draw(...pendingFrame);
-        };
+        const ready=new Promise(resolve=>{
+            image.onerror=resolve;
+            image.onload=()=>{
+                if(materials===texture&&!gl.isContextLost()){
+                    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D_ARRAY,texture);
+                    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,index,256,256,1,gl.RGBA,gl.UNSIGNED_BYTE,image);
+                    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);gl.activeTexture(gl.TEXTURE0);
+                    if(pendingFrame)draw(...pendingFrame);
+                }
+                resolve();
+            };
+        });
+        textureSlots.set(index,ready);
         image.src=builtInMaterialTextures[index];
+        return ready;
+    }
+
+    function prepareMaterial(material){
+        if(material[9]){
+            let translucent=false;
+            for(const [,style] of material[9])if(prepareMaterial(style))translucent=true;
+            return translucent;
+        }
+        if(material[3]>0)loadMaterial(material[3]-1);
+        return material[4]<1;
     }
 
     function release(resource) {
@@ -5076,6 +5398,7 @@ void main(){
 
     function evict(ids,scene=visible) {
         if(!ids?.length)return;
+        sceneSerial++;
         const drop=new Set(ids);
         scene.opaqueCount=0;
         scene.batches=scene.batches.filter(batch=>{
@@ -5125,7 +5448,7 @@ void main(){
     function coverage(){
         let parts=0,triangles=0;
         for(const batch of visible.batches){parts+=batch.partEnds?.length??0;triangles+=batch.count/3;}
-        return {parts,triangles};
+        return {parts,triangles,occludedBatches:occluded.size};
     }
 
     function discardStaging() {
@@ -5140,6 +5463,8 @@ void main(){
     }
 
     function clear(origin = [0, 0, 0]) {
+        sceneSerial++;
+        clearOcclusion();
         discardStaging();
         dispose(visible);
         for(const scene of archived.splice(0))dispose(scene);
@@ -5170,12 +5495,14 @@ void main(){
         if(staging.generation===visible.generation&&staging.origin.some((value,i)=>value!==visible.origin[i]))archive(visible);
         else dispose(visible);
         visible = staging;
+        sceneSerial++;
         staging = null;
         return true;
     }
 
     function add(batch, upgrade = false, early = false, batchId) {
         if (gl.isContextLost()) return;
+        sceneSerial++;
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
         const buffers = [];
@@ -5229,6 +5556,7 @@ void main(){
     function updateRanges(batch, scene) {
         batch.ranges = [];
         batch.hiddenParts = null;
+        batch.styledTranslucent = null;
         const marksSelection = selected.size && (emphasis || selectionColor);
         if (!batch.objectIds || (!marksSelection && !scene.upgradedParts.size && !hiddenObjects.size && !visibleObjects && !styles.size && !shownAspects && !partMask)) return;
         for (let i = 0; i < batch.objectIds.length; i++) {
@@ -5236,10 +5564,13 @@ void main(){
             const hidden = hiddenObjects.has(id) || (visibleObjects && !visibleObjects.has(id)) ||
                 (replacement && replacement!==batch.resource) || shownAspects?.has(batch.aspects?.[i]??0) ||
                 (partMask&&partMask.defaultVisible===!!partMask.exceptions.get(id)?.has(batch.partIds?.[i]));
-            const highlighted = !!marksSelection && selected.has(id) && (!selectedParts?.has(id) || selectedParts.get(id).has(batch.partIds[i])), material = styles.get(id);
+            const aspect=batch.aspects?.[i]??0, style=styles.get(id);
+            const material=style?.[9]?materialForAspect(style,aspectLabels.get(aspect),aspect):style;
+            const highlighted = !!marksSelection && selected.has(id) && (!selectedParts?.has(id) || selectedParts.get(id).has(batch.partIds[i]));
             const centerline=material?.[7]?.get(batch.partIds?.[i]);
             if (!hidden && !highlighted && !material) continue;
             if (hidden) (batch.hiddenParts ??= new Set()).add(i);
+            if(material?.[10]&&material[4]<1)(batch.styledTranslucent??=new Set()).add(i);
             const start = i ? batch.partEnds[i - 1] : 0;
             const last = batch.ranges.at(-1);
             if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material&&last[5]===centerline) last[1] = batch.partEnds[i];
@@ -5249,6 +5580,7 @@ void main(){
 
     function refreshRanges(ids) {
         if(ids?.size===0)return;
+        sceneSerial++;
         const only=ids?.size===1?ids.values().next().value:undefined;
         const needs=batch=>!ids||(only===undefined?batch.objectIds?.some(id=>ids.has(id)):batch.objectIds?.includes(only));
         for (const batch of visible.batches) if(needs(batch))updateRanges(batch,visible);
@@ -5267,19 +5599,36 @@ void main(){
     function visibility(hidden, isolated) { hiddenObjects = hidden; visibleObjects = isolated; refreshRanges(); }
 
     function drawRange(batch, first, end, transparent=false, cutoff=null, fadedOnly=false) {
+        if(first>=end)return;
         if(cutoff){
             let part=0;
             while(part<batch.partEnds.length&&batch.partEnds[part]<=first)part++;
             let at=first;
+            const grouped=multiDraw&&!batch.ranges.length&&!fadedOnly&&(!emphasis||transparent);
+            let ranges=0;
+            if(grouped&&drawCounts.length<batch.partEnds.length){
+                drawCounts=new Int32Array(batch.partEnds.length);drawOffsets=new Int32Array(batch.partEnds.length);
+            }
+            function span(from,to){
+                if(to<=from)return;
+                if(!grouped){drawRange(batch,from,to,transparent,null,fadedOnly);return;}
+                drawCounts[ranges]=to-from;drawOffsets[ranges++]=from*4;
+            }
             for(;part<batch.partEnds.length&&at<end;part++){
                 const stop=Math.min(end,batch.partEnds[part]);
                 if(cutoff(batch.partBounds,part*6)){
-                    drawRange(batch,first,at,transparent,null,fadedOnly);
+                    span(first,at);
                     first=stop;
                 }
                 at=stop;
             }
-            if(first<end)drawRange(batch,first,end,transparent,null,fadedOnly);
+            span(first,end);
+            if(grouped&&ranges){
+                gl.bindVertexArray(batch.resource.vao);gl.uniform1i(view.hasNormals,Number(batch.hasNormals));
+                gl.uniform1f(view.opacity,emphasis?.4:1);
+                if(ranges===1)gl.drawElements(gl.TRIANGLES,drawCounts[0],gl.UNSIGNED_INT,drawOffsets[0]);
+                else multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES,drawCounts,0,gl.UNSIGNED_INT,drawOffsets,0,ranges);
+            }
             return;
         }
         if (first >= end) return;
@@ -5301,12 +5650,18 @@ void main(){
             const from = Math.max(start, first);
             first = Math.min(stop, end);
             const opacity=(material?.[4]??1)*(highlighted?1:baseOpacity);
-            if (!hidden && (fadedOnly?opacity<1:(transparent||opacity>=1))) {
+            if (!hidden && !(material?.[10]&&material[4]<1&&!raster.showTransparency) &&
+                (fadedOnly?opacity<1:(transparent||opacity>=1))) {
                 if(opacity!==baseOpacity)gl.uniform1f(view.opacity,opacity);
                 if(highlighted)gl.uniform1i(view.highlight,1);
                 if (material) {
                     gl.uniform4f(view.style,material[0],material[1],material[2],material[3]);
                     gl.uniform1f(view.styleWeight,material[5]??1);
+                    if(material[3]>0){
+                        const scale=1/(material[8]??1);
+                        gl.uniform1f(view.patternScale,scale);
+                        gl.uniform3fv(view.patternOffset,raster.origin.map(value=>(value*scale)%1));
+                    }
                     if(centerline){
                         const {first,center,u,v,angle,length,t,reverse}=centerline;
                         gl.uniform3fv(view.revealOrigin,(center??first).map((value,i)=>value-raster.origin[i]));
@@ -5329,6 +5684,90 @@ void main(){
             }
         }
         if (drawBase && first < end) gl.drawElements(gl.TRIANGLES, end - first, gl.UNSIGNED_INT, first * 4);
+    }
+
+    function clearOcclusion(){
+        if(occlusionRefresh)cancelAnimationFrame(occlusionRefresh);
+        if(occlusionDelay)clearTimeout(occlusionDelay);
+        occlusionRefresh=0;
+        occlusionDelay=0;
+        for(const {query} of pendingOcclusion)gl.deleteQuery(query);
+        pendingOcclusion=[];occluded=new Set();occlusionKey=null;
+    }
+
+    function occlusionPass(batches,project){
+        const revisit=()=>{
+            if(!occlusionRefresh)occlusionRefresh=requestAnimationFrame(()=>{
+                occlusionRefresh=0;
+                if(pendingFrame)draw(...pendingFrame);
+            });
+        };
+        if(pendingOcclusion.length){
+            let discovered=false;
+            pendingOcclusion=pendingOcclusion.filter(({query,id})=>{
+                if(!gl.getQueryParameter(query,gl.QUERY_RESULT_AVAILABLE))return true;
+                if(!gl.getQueryParameter(query,gl.QUERY_RESULT)){occluded.add(id);discovered=true;}
+                gl.deleteQuery(query);return false;
+            });
+            if(discovered||pendingOcclusion.length)revisit();
+            return;
+        }
+        if(occluded.probed)return;
+        if(performance.now()-occlusionSince<90){
+            if(!occlusionDelay)occlusionDelay=setTimeout(()=>{occlusionDelay=0;revisit();},95);
+            return;
+        }
+        occluded.probed=true;
+        const candidates=batches.filter(batch=>batch.bounds&&batch.opaque>=18_000&&batch.opaque===batch.count)
+            .sort((a,b)=>b.opaque-a.opaque).slice(0,8);
+        if(candidates.length<3)return;
+        if(!occlusionProgram){
+            occlusionProgram=programFrom(`#version 300 es
+                uniform vec4 rect;
+                uniform float nearest;
+                void main(){
+                    vec2 corners[4]=vec2[](rect.xy,rect.zy,rect.xw,rect.zw);
+                    gl_Position=vec4(corners[gl_VertexID],nearest,1.);
+                }`,`#version 300 es
+                precision mediump float;
+                out vec4 pixel;
+                void main(){pixel=vec4(0.);}`);
+            occlusionRectangle=[gl.getUniformLocation(occlusionProgram,"rect"),gl.getUniformLocation(occlusionProgram,"nearest")];
+        }
+        gl.useProgram(occlusionProgram);gl.bindVertexArray(null);
+        gl.colorMask(false,false,false,false);gl.depthMask(false);
+        for(const batch of candidates){
+            const rect=project(batch.bounds);
+            if(!rect)continue;
+            const query=gl.createQuery();
+            gl.uniform4fv(occlusionRectangle[0],rect.slice(0,4));gl.uniform1f(occlusionRectangle[1],rect[4]);
+            gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE,query);
+            gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+            gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+            pendingOcclusion.push({query,id:batch.resource});
+        }
+        gl.colorMask(true,true,true,true);gl.depthMask(true);gl.useProgram(program);
+        if(pendingOcclusion.length)revisit();
+    }
+
+    function conservativeScreenBox(bounds,pan,axes,distance,near,far,horizontal,vertical,parallel,width,height){
+        let left=Infinity,bottom=Infinity,right=-Infinity,top=-Infinity,closest=Infinity;
+        const pad=.0001*(1+Math.hypot(bounds[3]-bounds[0],bounds[4]-bounds[1],bounds[5]-bounds[2]));
+        for(let corner=0;corner<8;corner++){
+            const p=pan.map((value,i)=>{
+                const hi=(corner>>i)&1;
+                return bounds[i+hi*3]-value+(hi?pad:-pad);
+            });
+            const depth=distance-viewDot(p,axes.eye);
+            if(depth<=near)return null;
+            const w=parallel?1:depth;
+            const x=viewDot(p,axes.right)/(w*horizontal), y=viewDot(p,axes.up)/(w*vertical);
+            left=Math.min(left,x);right=Math.max(right,x);bottom=Math.min(bottom,y);top=Math.max(top,y);
+            closest=Math.min(closest,depth);
+        }
+        if(closest>=far||left>1||right< -1||bottom>1||top< -1)return null;
+        const z=parallel?(2*closest-far-near)/(far-near):(far+near-2*far*near/closest)/(far-near);
+        return [Math.max(-1,left-4/width),Math.max(-1,bottom-4/height),Math.min(1,right+4/width),Math.min(1,top+4/height),Math.max(-1,z-.00002)];
     }
 
     function uploadLines(lines, origin) {
@@ -5370,18 +5809,40 @@ void main(){
             Math.abs(center(axes.up))<=scale*vertical+extent(axes.up);
     }
 
-    function drawTransparentParts(batches,forward,cutoff){
+    function drawTransparentParts(batches,forward,cutoff,visibleBox){
         const parts=[];
         let examined=0;
         for(const batch of batches){
             for(let i=batch.partEnds.length-1;i>=0&&batch.partEnds[i]>batch.opaque;i--){
-                if(++examined>192)return false;
+                if(++examined>1024)return false;
                 if(batch.hiddenParts?.has(i)||cutoff?.(batch.partBounds,i*6))continue;
                 const at=i*6,b=batch.partBounds;
+                if(visibleBox&&!visibleBox(b.subarray(at,at+6)))continue;
                 const depth=forward[0]*(b[at]+b[at+3])+forward[1]*(b[at+1]+b[at+4])+forward[2]*(b[at+2]+b[at+5]);
                 parts.push({batch,depth,start:i?batch.partEnds[i-1]:0,end:batch.partEnds[i]});
-                if(parts.length>96)return false;
+                if(parts.length>512)return false;
             }
+        }
+        if(parts.length>96){
+            let near=Infinity,far=-Infinity;
+            for(const {depth} of parts){near=Math.min(near,depth);far=Math.max(far,depth);}
+            const scale=11/Math.max(.000001,far-near), layers=Array.from({length:12},()=>new Map());
+            for(const part of parts){
+                const layer=layers[Math.min(11,Math.floor((part.depth-near)*scale))];
+                if(!layer.has(part.batch))layer.set(part.batch,[]);
+                layer.get(part.batch).push(part);
+            }
+            for(let layer=layers.length-1;layer>=0;layer--){
+                for(const [batch,items] of layers[layer]){
+                    items.sort((a,b)=>b.depth-a.depth||a.start-b.start);
+                    for(let i=0;i<items.length;i++){
+                        const {start}=items[i];let end=items[i].end;
+                        while(items[i+1]?.start===end)end=items[++i].end;
+                        drawRange(batch,start,end,true);
+                    }
+                }
+            }
+            return true;
         }
         parts.sort((a,b)=>b.depth-a.depth||a.start-b.start);
         for(let i=0;i<parts.length;i++){
@@ -5435,7 +5896,6 @@ void main(){
             if (clip) { gl.uniform3fv(view.clipMin,clip.slice(0,3).map((v,i)=>v-origin[i])); gl.uniform3fv(view.clipMax,clip.slice(3).map((v,i)=>v-origin[i])); }
             gl.uniform4f(view.style,0,0,0,-1);
             gl.uniform1i(view.materialTextures,1);
-            gl.uniform3f(view.patternOffset,...origin.map(n=>n%1024));
             const pan=[camera.x-origin[0],camera.y-origin[1],camera.z-origin[2]];
             gl.uniform3fv(view.pan,pan);
             gl.uniform3f(view.right, ...axes.right);
@@ -5456,14 +5916,21 @@ void main(){
             const forward=axes.eye.map(value=>-value);
             const cutoff=rays.pixelCutoff(pan.map((value,i)=>value+axes.eye[i]*distance),forward,
                 viewport.height/(2*tangent),options.minimumPixels,parallel?viewport.width/camera.span:0);
-            raster={origin,forward,near,far,cutoff};
+            raster={origin,forward,near,far,cutoff,showTransparency:options.transparency};
+            const allowQueries=(!immediate&&queryHardware||options.probeOcclusion===true)&&!clip&&!styles.size&&!emphasis&&!blueprint&&inFrame.length>=3;
+            const queryKey=allowQueries?[sceneSerial,...origin,...pan,angles.yaw,angles.pitch,distance,near,far,horizontal,vertical,+parallel,width,height,options.minimumPixels].join("/") : null;
+            if(queryKey!==occlusionKey){clearOcclusion();occlusionKey=queryKey;occlusionSince=performance.now();}
             gl.disable(gl.BLEND);
             if(!blueprint||outlined){
-                if(opaqueCount)for(const batch of inFrame)drawRange(batch,0,batch.opaque,false,cutoff);
+                if(opaqueCount)for(const batch of inFrame)if(!occluded.has(batch.resource))drawRange(batch,0,batch.opaque,false,cutoff);
+                if(allowQueries&&opaqueCount){
+                    occlusionPass(inFrame,box=>conservativeScreenBox(box,pan,axes,distance,near,far,horizontal,vertical,parallel,width,height));
+                }
                 if(options.transparency||fades||emphasis){
                     gl.enable(gl.BLEND);
                     gl.depthMask(false);
-                    if(!fades&&!emphasis&&options.transparency&&drawTransparentParts(inFrame,forward,cutoff)){
+                    if(!fades&&!emphasis&&options.transparency&&drawTransparentParts(inFrame,forward,cutoff,
+                        box=>inView(box,pan,axes,distance,far,horizontal,vertical,parallel))){
                         gl.disable(gl.BLEND);gl.depthMask(true);
                     }else{
                         const depth=batch=>{
@@ -5508,7 +5975,12 @@ void main(){
     }
     function flush(){if(drawing&&pendingFrame)draw(...pendingFrame,true);}
     return { clear, begin, publish, discardStaging, invalidateModel, currentModel:()=>visible.generation===generation,
-        residency, resumeZone, coverage, add, draw, flush, hit, trace, pick: (ray, opaqueOnly) => trace(ray, opaqueOnly).id, select, visibility, partVisibility:value=>{partMask=value??null;refreshRanges();}, aspects:value=>{shownAspects=value;refreshRanges();}, selectionStyle: mode => {
+        residency, resumeZone, coverage, add, draw, flush, hit, trace, pick: (ray, opaqueOnly) => trace(ray, opaqueOnly).id, select, visibility, partVisibility:value=>{partMask=value??null;refreshRanges();}, aspects:value=>{shownAspects=value;refreshRanges();},
+        async warmMaterials(values){
+            for(const material of new Set(values))prepareMaterial(material);
+            await Promise.all(textureSlots.values());
+        },
+        aspectNames:value=>{aspectLabels=new Map([...value].map(([id,name])=>[id,styleText(name)]));refreshRanges();}, selectionStyle: mode => {
         const color = Object.hasOwn(selectionColors, mode) ? selectionColors[mode] : undefined;
         const changed = !!color !== !!selectionColor;
         selectionColor = color;
@@ -5524,7 +5996,7 @@ void main(){
                 for(const [id,color] of value)if(styles.get(id)!==color)changed.add(id);
             }
             styles=value;fades=false;
-            for(const color of value.values()){if(color[3]>0)loadMaterial(color[3]-1);if(color[4]<1)fades=true;}
+            for(const color of new Set(value.values()))if(prepareMaterial(color))fades=true;
             refreshRanges(changed);
         }, setClip: value => { clip=value; }, emphasize: value => {
             if (emphasis === value) return;
@@ -6473,7 +6945,30 @@ function nativeTourReader(bytes){
     const blob=(max=1024*1024)=>{const n=u();if(n>max)throw new Error("Campo de vista demasiado grande.");const start=take(n);return bytes.subarray(start,start+n);};
     const count=(max,stride)=>{const n=u();if(n>max||n*stride>view.byteLength-at)throw new Error("Cantidad de datos de vista inválida.");return n;};
     const point=()=>[f(),f(),f()];
-    return {u,i,f,blob,count,point,text:max=>utf8.decode(blob(max)),byte:()=>bytes[take(1)],uid:()=>nativeUid(bytes.subarray(take(16),at)),done:()=>at===view.byteLength};
+    return {u,i,f,blob,count,point,take:n=>bytes.subarray(take(n),at),text:max=>utf8.decode(blob(max)),byte:()=>bytes[take(1)],uid:()=>nativeUid(bytes.subarray(take(16),at)),done:()=>at===view.byteLength};
+}
+function nativePatternRows(bytes){
+    const reader=nativeTourReader(bytes), magic=String.fromCharCode(...reader.take(8));
+    if(magic!=="MVPAT1\0\0")throw new Error("Formato de patrones original no válido.");
+    const layers=Array.from({length:reader.count(16,12)},()=>{
+        const name=styleHeading(reader.text(4096).replaceAll("\\","/").split("/").at(-1)).replace(/\.(png|bmp)$/i,"");
+        return [stylePatterns.get(name)?.[1]??0,reader.f()];
+    });
+    const patterns=new Map();
+    for(let n=reader.count(100000,24);n-->0;){
+        const uid=reader.uid(), aspect=reader.i(), layer=layers[reader.u()-1];
+        if(layer?.[0]&&layer[1]>=.01&&layer[1]<=10000)patterns.set(uid+"/"+aspect,layer);
+    }
+    if(!reader.done())throw new Error("Datos adicionales en los patrones.");
+    return patterns;
+}
+function groupNativeColors(rows){
+    const grouped=new Map();
+    for(const [uid,rgb,aspect] of rows){
+        if(!grouped.has(uid))grouped.set(uid,[]);
+        grouped.get(uid).push([aspect>=0?aspect:"",rgb]);
+    }
+    return [...grouped].map(([uid,rows])=>[uid,aspectStyleRows(rows.sort((a,b)=>Number(a[0]==="")-Number(b[0]==="")))]);
 }
 function nativeUid(bytes){
     const hex=[3,2,1,0,5,4,7,6,8,9,10,11,12,13,14,15].map(i=>bytes[i].toString(16).padStart(2,"0")).join("");
@@ -6569,7 +7064,8 @@ function readNativeState(bytes){
     const keys=()=>Array.from({length:src.count(2_000_000,28)},()=>[src.uid(),src.i(),src.i(),src.i()]);
     const exceptions=keys(), hasColors=!!src.u(), uidColors=!!src.u();src.u();
     const colorRows=()=>Array.from({length:src.count(2_000_000,24)},()=>{
-        const uid=src.uid(), aspect=src.i(), rgb=[src.byte()/255,src.byte()/255,src.byte()/255,0];src.byte();
+        const uid=src.uid(), aspect=src.i(), rgb=[src.byte()/255,src.byte()/255,src.byte()/255,0,src.byte()/255];
+        if(rgb[4]<1)rgb[10]=true;
         return [uid,rgb,aspect];
     });
     const styles=colorRows(), paints=colorRows();
@@ -6583,7 +7079,15 @@ function readNativeState(bytes){
         const points=Array.from({length:src.count(2,36)},()=>{const p=nativeAxes(src.point());src.text(128);src.i();src.i();return p;});
         if(points.length===2)measures.push({a:points[0],b:points[1]});
         const encodedNotes=src.blob(12*1024*1024);
-        nativePattern=!!src.blob(4*1024*1024).length;
+        const patternBytes=src.blob(4*1024*1024);
+        if(patternBytes.length){
+            const patterns=nativePatternRows(patternBytes);
+            nativePattern=!patterns.size;
+            for(const [uid,color,aspect] of styles){
+                const pattern=patterns.get(uid+"/"+aspect);
+                if(pattern){color[3]=pattern[0];color[8]=pattern[1];}
+            }
+        }
         if(encodedNotes.length){
             const notes=nativeTourReader(encodedNotes), notesMagic=notes.text(16);
             if(!/^PMNOTES[1-4]$/.test(notesMagic)||notes.text(16384)!==model)throw new Error("Etiquetas de otra maqueta.");
@@ -6603,8 +7107,8 @@ function readNativeState(bytes){
     }
     if(!src.done())throw new Error("Datos adicionales en la vista original.");
     return {point,yaw,pitch,distance,focus,half,projection,defaultVisible,exceptions,name,appearance,
-        clip:clipEnabled?box:null,styling:hasColors?styles:[],paints,uidColors,filter,filterActive:!!filter,custom,
-        labels,labelFormat,measures,emphasis,picks,nativePattern,nativePartColors:hasColors&&!uidColors};
+        clip:clipEnabled?box:null,styling:hasColors?groupNativeColors(styles):[],paints:groupNativeColors(paints),uidColors,filter,filterActive:!!filter,custom,
+        labels,labelFormat,measures,emphasis,picks,nativePattern};
 }
 function nativeViewPose(row,appearance){
     const nums=row.slice(3,12).map(Number), [x,y,z,yaw,pitch,distance,,half,projection]=nums;
@@ -6660,7 +7164,7 @@ function readNativeTour(poses,states,timing){
     return {name,views};
 }
 
-function packNativeView(view,model,pose,partRows,aspectNames){
+function packNativeView(view,model,pose,partRows,aspectNames,aspectEntries=new Map()){
     const out=nativeTourWriter(), style=view.appearance??{}, labels=view.labels??[];
     const poseBytes=(writer,name)=>{
         writer.text("PMVIEW2");writer.text(model);writer.text(name);
@@ -6693,14 +7197,37 @@ function packNativeView(view,model,pose,partRows,aspectNames){
     }
     poseBytes(out,view.name);hdr(out,view.clip);
     out.u(Number(visible));keys(affectedVisibility);
-    const styles=view.styling??[], paints=view.paints??[];
-    if([...styles,...paints].some(([,value])=>value[3]>0))throw new Error("El recorrido usa patrones web. Exportalo con «Exportar a Excel» para conservarlos.");
-    out.u(Number(!!styles.length));out.u(1);out.u(1);
-    for(const rows of [styles,paints]){
+    const styles=new Map(view.styling??[]), paints=new Map(view.paints??[]), patternNames=[...stylePatterns.keys()];
+    const perAspect=[...styles.values(),...paints.values()].some(value=>value[3]>0||value[9]);
+    const byUid=new Map();
+    if(perAspect)for(const [uid,,,aspect] of partRows){
+        if(!byUid.has(uid))byUid.set(uid,new Set());
+        byUid.get(uid).add(aspect);
+    }
+    const encodeRows=(items,painted)=>{
+        const entries=[];
+        for(const [uid,value] of items){
+            const aspects=perAspect?byUid.get(uid)??[]:[-1];
+            for(const aspect of aspects){
+                const material=materialForAspect(value,styleText(aspectEntries.get(aspect)),aspect);
+                const paint=painted?null:materialForAspect(paints.get(uid),styleText(aspectEntries.get(aspect)),aspect);
+                const selected=paint?.[3]>0?paint:material;
+                if(!selected||painted&&selected[3]>0)continue;
+                const uidBytes=nativeUidBytes(uid), data=new DataView(uidBytes.buffer);
+                entries.push({uidBytes,a:data.getBigUint64(0,true),b:data.getBigUint64(8,true),aspect,material:selected});
+            }
+        }
+        return entries.sort((a,b)=>a.a<b.a?-1:a.a>b.a?1:a.b<b.b?-1:a.b>b.b?1:a.aspect-b.aspect);
+    };
+    for(const [uid,value] of paints)if(value[3]>0&&!styles.has(uid))styles.set(uid,value);
+    const styleRows=encodeRows(styles,false), paintRows=encodeRows(paints,true);
+    out.u(Number(!!styleRows.length));out.u(Number(!perAspect));
+    out.u(Number(![...styleRows,...paintRows].some(row=>row.material[4]<1)));
+    for(const rows of [styleRows,paintRows]){
         out.u(rows.length);
-        for(const [uid,value,aspect] of rows){
-            out.raw(nativeUidBytes(uid));out.i(aspect??-1);
-            out.raw(Uint8Array.from([...value.slice(0,3).map(v=>Math.round(v*255)),255]));
+        for(const {uidBytes,material,aspect} of rows){
+            out.raw(uidBytes);out.i(aspect);
+            out.raw(Uint8Array.from([...material.slice(0,3),material[4]??1],v=>Math.round(v*255)));
         }
     }
     out.u(1);out.u(Number(!!view.emphasis));
@@ -6726,10 +7253,28 @@ function packNativeView(view,model,pose,partRows,aspectNames){
         }
         out.blob(modelNotes.finish());
     }else out.u(0);
-    out.u(0);return out.finish();
+    const textureRows=styleRows.filter(row=>row.material[3]>0);
+    if(!textureRows.length){out.u(0);return out.finish();}
+    if(textureRows.length>100000)throw new Error("La vista supera el límite de patrones del formato original.");
+    const patterns=nativeTourWriter(), layers=new Map();
+    for(const {material} of textureRows){
+        const tag=material[3]+"/"+(material[8]??1);
+        if(!layers.has(tag))layers.set(tag,layers.size+1);
+    }
+    if(layers.size>16)throw new Error("La vista supera 16 combinaciones de patrón y escala del formato original.");
+    patterns.raw(Uint8Array.of(77,86,80,65,84,49,0,0));patterns.u(layers.size);
+    for(const tag of layers.keys()){
+        const [layer,size]=tag.split("/").map(Number);
+        patterns.text("patrones/"+patternNames[layer-1]+".png");patterns.f(size);
+    }
+    patterns.u(textureRows.length);
+    for(const {uidBytes,aspect,material} of textureRows){
+        patterns.raw(uidBytes);patterns.i(aspect);patterns.u(layers.get(material[3]+"/"+(material[8]??1)));
+    }
+    out.blob(patterns.finish());return out.finish();
 }
 
-async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
+async function buildNativeReviewTour(name,views,readParts,aspectNames,model,aspectEntries=new Map()){
     const poses=[nativeTourColumns],states=[["ID","Bloque","Datos"]];
     const fileId=model??"PlantaMinimaWeb";
     let originalModel;
@@ -6752,9 +7297,12 @@ async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
         const half=camera.span*camera.height/(2*camera.width), distance=half/Math.tan((view.appearance?.fov??60)*Math.PI/360);
         const [x,y,z]=nativeAxes([camera.x,camera.y,camera.z]);
         poses.push([name,i+1,view.name,x,y,z,angles.yaw,angles.pitch,distance,distance,half,Number(!!camera.parallel),id]);
-        const uids=[...new Set([...(view.selection??[]),...(view.hidden??[]),...(view.isolated??[])])];
+        const styles=[...(view.styling??[]),...(view.paints??[])];
+        const styled=styles.some(([,value])=>value[3]>0||value[9])?styles.map(([uid])=>uid):[];
+        const uids=[...new Set([...(view.selection??[]),...(view.hidden??[]),...(view.isolated??[]),...styled,
+            ...(view.partVisibility?.exceptions??[]).map(([uid])=>uid)])];
         const parts=await readParts(uids);
-        const bytes=packNativeView(view,fileId,{camera,angles,distance,half},parts,aspectNames);
+        const bytes=packNativeView(view,fileId,{camera,angles,distance,half},parts,aspectNames,aspectEntries);
         if(bytes.length>12*1024*1024)throw new Error("La vista supera 12 MiB de estado intercambiable.");
         for(let at=0;at<bytes.length;at+=9000)states.push([id,at/9000+1,btoa(String.fromCharCode(...bytes.subarray(at,at+9000)))]);
     }
@@ -6762,9 +7310,9 @@ async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
     return xmlWorkbook([["Recorrido",poses],["Estado",states],["Tiempos", [nativeTimingColumns,...times]]]);
 }
 
-async function exportNativeReviewTour(name,views,readParts,aspectNames,model){
+async function exportNativeReviewTour(name,views,readParts,aspectNames,model,aspectEntries){
     const filename=name.replace(/[^\p{L}\p{N}_.-]+/gu,"-")||"Recorrido";
-    downloadReview(await buildNativeReviewTour(name,views,readParts,aspectNames,model),`PlantaMinima-${filename}-original.xml`);
+    downloadReview(await buildNativeReviewTour(name,views,readParts,aspectNames,model,aspectEntries),`PlantaMinima-${filename}-original.xml`);
 }
 
 const tourColumns = ["Recorrido","Orden","Vista","X","Y","Z","Giro","Inclinación","Amplitud","Ancho","Alto","Pausa (s)","Transición (s)","ID"];
@@ -6799,9 +7347,28 @@ function readTourState(parts) {
     const state = JSON.parse(text+decoder.decode());
     const validPoint = value => Array.isArray(value) && value.length===3 && value.every(v=>Number.isFinite(v)&&Math.abs(v)<1e15);
     const ids = values => Array.isArray(values) ? values.filter(id=>typeof id==="string"&&tourUid.test(id)) : [];
-    const colors = values => Array.isArray(values) ? values.filter(entry=>Array.isArray(entry)&&typeof entry[0]==="string"&&tourUid.test(entry[0])&&
-        Array.isArray(entry[1])&&entry[1].length===4&&entry[1].slice(0,3).every(n=>typeof n==="number"&&n>=0&&n<=1)&&
-        Number.isInteger(entry[1][3])&&entry[1][3]>=0&&entry[1][3]<=8) : [];
+    function readMaterial(value,layered=true){
+        if(!Array.isArray(value)||value.length<4||value.slice(0,3).some(n=>!Number.isFinite(n)||n<0||n>1)||
+            !Number.isInteger(value[3])||value[3]<0||value[3]>8)return null;
+        const material=value.slice(0,4);
+        if(Number.isFinite(value[4])&&value[4]>=0&&value[4]<=1)material[4]=value[4];
+        if(Number.isFinite(value[8])&&value[8]>=.01&&value[8]<=10000)material[8]=value[8];
+        if(value[10]===true)material[10]=true;
+        if(layered&&Array.isArray(value[9])){
+            const rows=value[9].slice(0,128).flatMap(row=>{
+                if(!Array.isArray(row))return [];
+                const [aspect,style]=row, valid=readMaterial(style,false);
+                return valid&&(typeof aspect==="string"&&aspect.length<=256||Number.isInteger(aspect)&&aspect>=0)?[[aspect,valid]]:[];
+            });
+            if(rows.length)material[9]=rows;
+        }
+        return material;
+    }
+    const colors = values => Array.isArray(values) ? values.flatMap(entry=>{
+        if(!Array.isArray(entry)||typeof entry[0]!=="string"||!tourUid.test(entry[0]))return [];
+        const color=readMaterial(entry[1]);
+        return color?[[entry[0],color]]:[];
+    }) : [];
     const appearance = {};
     const settings = state.appearance ?? {};
     if (Object.hasOwn(viewerBackgrounds,settings.background)) appearance.background = settings.background;
@@ -6833,7 +7400,8 @@ function readTourState(parts) {
         selection: ids(state.selection), hidden: ids(state.hidden), isolated: Array.isArray(state.isolated)?ids(state.isolated):null,
         paints: colors(state.paints), styling: colors(state.styling),
         labels: Array.isArray(state.labels)?state.labels.filter(label=>validPoint(label?.point)&&typeof label.text==="string")
-            .map(({text,point,uid,visible})=>({text,point,uid:typeof uid==="string"&&tourUid.test(uid)?uid:null,visible:!!visible})):[],
+            .map(({text,point,uid,visible,leader,part})=>({text,point,uid:typeof uid==="string"&&tourUid.test(uid)?uid:null,visible:!!visible,
+                ...(typeof leader==="boolean"?{leader}:{}),...(Number.isInteger(part)?{part}:{})})):[],
         labelFormat:{size:Number.isFinite(format.size)?Math.min(48,Math.max(8,format.size)):13,
             color:hex(format.color)?format.color:"#273444", background:hex(format.background)?format.background:"#fff8de",
             leader:format.leader!==false,length:Number.isFinite(format.length)?Math.min(30,Math.max(0,format.length)):.6},
@@ -6948,6 +7516,47 @@ function reviewDateText(time,monthOnly=false){
 function timelineColor(task,time){
     return time<task.start?timelineColors.future:time<task.end?timelineColors.active:timelineColors.finished;
 }
+function createTimelineEvents(tasks){
+    const dates=new Map();
+    for(const [id,{start,end}] of tasks){
+        for(const date of start===end?[start]:[start,end]){
+            if(!dates.has(date))dates.set(date,[]);
+            dates.get(date).push(id);
+        }
+    }
+    const keys=[...dates.keys()].sort((a,b)=>a-b), none=new Map();
+    const epoch=date=>{
+        let lo=0,hi=keys.length;
+        while(lo<hi){
+            const mid=(lo+hi)>>>1;
+            if(keys[mid]<=date)lo=mid+1;
+            else hi=mid;
+        }
+        return lo;
+    };
+    return {epoch,between(from,to){
+        const first=epoch(Math.min(from,to)), last=epoch(Math.max(from,to));
+        if(first===last)return none;
+        const changed=new Map();
+        for(let i=first;i<last;i++)for(const id of dates.get(keys[i]))changed.set(id,tasks.get(id));
+        return changed;
+    }};
+}
+
+function timelinePass(tasks,options,events,previous,date,smooth){
+    const baseline=timelineSnapshot(tasks,options,date), changed=smooth?events.between(previous,date):new Map();
+    const order=changed.size?timelineOrder(changed,previous,date,options.geometry,options.eye):null;
+    return {animated:!!order?.size,at(mix){
+        if(!order?.size||mix>=1)return baseline;
+        const patch=timelineSnapshot(changed,{...options,undated:null},date,previous,mix,order);
+        const colors=new Map(baseline.colors), hidden=new Set(baseline.hidden);
+        for(const id of changed.keys()){
+            if(patch.hidden.has(id)){hidden.add(id);colors.delete(id);}
+            else {hidden.delete(id);colors.set(id,patch.colors.get(id));}
+        }
+        return {colors,hidden};
+    }};
+}
 function dateValue(source) {
     const value=String(source??"").trim();
     if(/^\d{4,6}(?:\.\d+)?$/.test(value))return (Math.floor(Number(value))-25569)*reviewDay;
@@ -7030,9 +7639,7 @@ function createReviewTools(host) {
     const get = id => document.getElementById(id);
     const dialog=get("reviewDialog"), body=get("reviewBody"), note=get("reviewStatus"), overlay=get("reviewOverlay");
     const colorValue = (value, pattern=0) => [...[1,3,5].map(i=>Number.parseInt(value.slice(i,i+2),16)/255),pattern];
-    const patterns = new Map([["grava",["#a6947e",1]],["piedra-partida",["#8b877d",2]],["asfalto",["#45484b",3]],
-        ["arena",["#c6ad79",4]],["pasto",["#718345",5]],["bosque",["#4b603b",6]],
-        ["hormigon",["#a8a5a0",7]],["desierto-patagonia",["#b49675",8]]]);
+    const patterns = stylePatterns;
     const norm = v => String(v??"").trim().toLowerCase();
     const plain = v => norm(v).normalize("NFD").replace(/[\u0300-\u036f]/g,"");
     let neutralCustom=false, tourWindows=null, dragFace, profile=null, persistQueue=Promise.resolve(), profileRevision=0;
@@ -7193,19 +7800,20 @@ function createReviewTools(host) {
         body.append(button("Atributos personalizados",nativeStyles));
         const file=field("Estilos de Excel","file",""); file.accept=".xlsx,.xml,.csv,.tsv";
         body.append(button("Aplicar estilos por atributo",async()=>{
-            if(!file.files[0]) throw new Error("Elegí la tabla con Atributo, Valor, Color y Patrón.");
-            const table=await workbookRows(file.files[0]);
-            const names=table.shift()?.map(plain)??[];
-            const attribute=names.indexOf("atributo"), sought=names.indexOf("valor"), rgb=names.indexOf("color"), material=names.indexOf("patron");
-            if(attribute<0 || sought<0) throw new Error("La tabla debe incluir Atributo y Valor.");
-            const rules=table.filter(row=>row[attribute] && row[sought]!=null).map(row=>{
-                const preset=patterns.get(plain(row[material]).replaceAll(" ","-"));
-                const color=String(row[rgb]??"").trim();
-                return {field:row[attribute],value:row[sought],style:colorValue(/^#?[\da-f]{6}$/i.test(color) ? "#"+color.replace(/^#/,"") : preset?.[0]??"#8fa1ac",preset?.[1]??0)};
-            });
-            if(!rules.length) throw new Error("La tabla no contiene reglas aplicables.");
-            const result=await host.query({rules},message);
-            styling=new Map(result.matches.map(([id,rule])=>[id,rules[rule].style])); neutralCustom=false;styles();
+            if(!file.files[0]) throw new Error("Elegí el archivo de estilos de Excel.");
+            const {rules,first}=await readSpreadsheetStyles(file.files[0]);
+            const result=await host.query({styleRules:rules.map(({style,...rule})=>({...rule,aspect:styleText(rule.aspect)})),first},message);
+            const variants=new Map(), next=new Map();
+            for(const [id,indexes] of result.matches){
+                const key=indexes.join(",");
+                let material=variants.get(key);
+                if(!material){
+                    material=aspectStyleRows(indexes.map(index=>[styleText(rules[index].aspect),rules[index].style]));
+                    variants.set(key,material);
+                }
+                next.set(id,material);
+            }
+            styling=next;neutralCustom=false;styles();
             message(`${styling.size} objetos con estilo${result.errors?` · ${result.errors} errores de lectura`:""}`);
         }),button("Apagar estilos",()=>{styling=new Map();neutralCustom=false;styles();}));
     }
@@ -7240,31 +7848,37 @@ function createReviewTools(host) {
         const selection=await host.identity(view.selection,false);
         const selectionParts=(view.selectionParts??[]).map(([id,parts])=>[selection[view.selection.indexOf(id)],parts]).filter(([uid])=>uid);
         const hidden=await host.identity(view.hidden,false), isolated=view.isolated?await host.identity(view.isolated,false):null;
-        return {...view,name,hold,transition,selection,selectionParts,hidden,isolated,clip:clip?.slice()??null,selectionBounds:selectionBox?.slice()??null,
+        let partVisibility=null;
+        if(view.partVisibility){
+            const {defaultVisible,exceptions}=view.partVisibility, ids=await host.identity(exceptions.map(([id])=>id),false);
+            partVisibility={defaultVisible,exceptions:exceptions.flatMap(([,parts],i)=>ids[i]?[[ids[i],parts]]:[])};
+        }
+        return {...view,name,hold,transition,selection,selectionParts,hidden,isolated,partVisibility,clip:clip?.slice()??null,selectionBounds:selectionBox?.slice()??null,
             paints:await stableStyles(paints),styling:await stableStyles(styling),neutralCustom, labels:structuredClone(data.labels), labelFormat:{...data.format}, measures:structuredClone(measures)};
     }
-    async function prepare(view) {
-        const resolve=async ids=>(await host.identity(ids,true)).filter(id=>id!=null);
+    async function prepare(view,identity=host.identity) {
+        const resolve=async ids=>(await identity(ids,true)).filter(id=>id!=null);
         const map=async pairs=>{
-            const ids=await host.identity(pairs.map(([uid])=>uid),true);
+            const ids=await identity(pairs.map(([uid])=>uid),true);
             return new Map(pairs.flatMap(([,color],i)=>ids[i]==null?[]:[[ids[i],color]]));
         };
         const [paints,styling,selection,hidden,isolated]=await Promise.all([
             map(view.paints??[]),map(view.styling??[]),resolve(view.selection??[]),resolve(view.hidden??[]),view.isolated?resolve(view.isolated):null
         ]);
         const partsMap=async entries=>{
-            const rows=entries??[], ids=await host.identity(rows.map(([uid])=>uid),true);
+            const rows=entries??[], ids=await identity(rows.map(([uid])=>uid),true);
             return new Map(rows.flatMap(([,parts],i)=>ids[i]==null?[]:[[ids[i],new Set(parts)]]));
         };
         const parts=await partsMap(view.selectionParts), partVisibility=view.partVisibility?
             {defaultVisible:view.partVisibility.defaultVisible,exceptions:await partsMap(view.partVisibility.exceptions)}:null;
         return {...view,paints,styling,selection,parts,partVisibility,hidden,isolated};
     }
-    function showPrepared(view) {
+    function adopt(view) {
         paints=view.paints;styling=view.styling;neutralCustom=!!view.neutralCustom;
         clip=view.clip;data.labels=structuredClone(view.labels??[]);data.format={...data.format,...view.labelFormat};measures=structuredClone(view.measures??[]);
-        host.clip(clip,false);styles();host.restore(view);
+        host.clip(clip,false);styles();
     }
+    function showPrepared(view) {adopt(view);host.restore(view);}
     async function restore(view) { showPrepared(await prepare(view)); }
     function saveView() {
         screen("Guardar vista");
@@ -7317,7 +7931,7 @@ function createReviewTools(host) {
         }),button("Exportar para Planta Mínima original",async()=>{
             const tour=data.tours.find(item=>item.name===select.value), list=tour?.views??data.views;
             if(!list.length)throw new Error("Agregá al menos una vista antes de exportar.");
-            await exportNativeReviewTour(tour?.name??"Recorrido",list,host.nativeParts,host.aspectNames(),key);
+            await exportNativeReviewTour(tour?.name??"Recorrido",list,host.nativeParts,host.aspectNames(),key,host.aspectEntries());
         }));
         const title=field("Nombre","text","");title.maxLength=100;
         body.append(button("Guardar vistas como recorrido",()=>{
@@ -7464,13 +8078,15 @@ function createReviewTools(host) {
             state();
             const flags={...timelineOptions,undated:undated.checked?timelineOptions.undatedIds():null,eye:host.eye()};
             const at=+slider.value, previous=temporalDate??at, begin=performance.now();
-            const order=animate&&smooth.checked&&previous!==at?timelineOrder(timelineOptions.tasks,previous,at,flags.geometry,flags.eye):null;
             date.textContent=reviewDateText(at);temporalDate=at;
+            if(animate&&timelineOptions.rendered&&timelineOptions.events.epoch(at)===timelineOptions.events.epoch(previous))return;
+            const pass=timelinePass(timelineOptions.tasks,flags,timelineOptions.events,previous,at,animate&&smooth.checked);
+            timelineOptions.rendered=true;
             cancelAnimationFrame(timelineFrame);timelineFrame=0;
             const render=now=>{
                 if(!timelineOptions)return;
-                const mix=order?.size?Math.min(1,(now-begin)/(timelineFadeSeconds*1000)):1;
-                const snapshot=timelineSnapshot(timelineOptions.tasks,flags,at,previous,mix,order);
+                const mix=pass.animated?Math.min(1,(now-begin)/(timelineFadeSeconds*1000)):1;
+                const snapshot=pass.at(mix);
                 temporal=snapshot.colors;timelineHide=snapshot.hidden;styles();
                 if(mix<1)timelineFrame=requestAnimationFrame(render);
             };
@@ -7500,7 +8116,7 @@ function createReviewTools(host) {
                 let start=Infinity,end=-Infinity;
                 for(const rule of rules){start=Math.min(start,rule.start);end=Math.max(end,rule.end);}
                 let missing;
-                timelineOptions={tasks,start,end,geometry,undatedIds(){
+                timelineOptions={tasks,start,end,geometry,events:createTimelineEvents(tasks),undatedIds(){
                     if(missing)return missing;
                     missing=new Set();const objects=host.objectCount();
                     for(let i=0;i<objects;i++)if(!tasks.has(i))missing.add(i);
@@ -7651,7 +8267,7 @@ function createReviewTools(host) {
         if(!dialog.open && get("reviewTitle").textContent==="Avance temporal")clearTimeline();
     });
     initialize(null);
-    return {initialize,mode:()=>mode,consume,points,overlays,clip:()=>clip,
+    return {initialize,capture,prepare,adopt,mode:()=>mode,consume,points,overlays,clip:()=>clip,
         setSelectionBox: value=>{selectionBox=value;lineCache=null;}, cancel:()=>{mode=measureStart=null;host.target(false);changed();},
         clipUI:cutting,measure:measurement,paint:painting,labelAdd:()=>arm("label"),labelList:labels,labelStyle,saveView,views,tours,play,video,stop,
         timeline,timelineVideo,quantities,neutral:()=>neutralCustom,format:()=>data.format, status:()=>({clip,measures:measures.length,labels:data.labels.length,views:workingViews().length,tours:data.tours.length,activeTour:data.activeTour,playing:!!transition,
@@ -7660,12 +8276,24 @@ function createReviewTools(host) {
 
 function reviewStyleTransition(from,to){
     const changed=[],styles=new Map(from),hidden=new Set();
+    function fade(a,b){
+        const next=[...(a??b)];
+        next[4]=1;next[5]=a?1:0;changed.push({a,b,next});
+        return next;
+    }
     for(const id of new Set([...from.keys(),...to.keys()])){
         const a=from.get(id),b=to.get(id);
         if(a&&b&&a.every((value,i)=>value===b[i]))continue;
-        const next=[...(a??b)];
-        next[4]=1;next[5]=a?1:0;styles.set(id,next);
-        changed.push({a,b,next});
+        if(a?.[9]||b?.[9]){
+            const aspects=new Set([...(a?.[9]??[[""]]).map(row=>row[0]),...(b?.[9]??[[""]]).map(row=>row[0])]);
+            const materials=[];
+            for(const aspect of aspects){
+                const before=materialForAspect(a,aspect,aspect), after=materialForAspect(b,aspect,aspect);
+                if(before||after)materials.push([aspect,fade(before,after)]);
+            }
+            materials.sort((a,b)=>Number(a[0]==="")-Number(b[0]===""));
+            styles.set(id,aspectStyleRows(materials));
+        }else styles.set(id,fade(a,b));
     }
     if(!changed.length)return null;
     return {hidden,at(t){
@@ -7674,6 +8302,7 @@ function reviewStyleTransition(from,to){
             if(a&&b){
                 for(let i=0;i<3;i++)next[i]=a[i]+(b[i]-a[i])*x;
                 next[3]=x<.5?a[3]:b[3];
+                next[8]=x<.5?a[8]:b[8];
                 next[4]=(a[4]??1)+((b[4]??1)-(a[4]??1))*x;
             }else next[5]=a?1-x:x;
         }
@@ -7871,7 +8500,7 @@ function packReviewMp4({width,height,fps,samples,description,keys,sizes,length,h
     return new Blob([ftyp,movie(firstSample),u32(length+8),tag("mdat"),...samples],{type:"video/mp4"});
 }
 
-async function recordReviewVideo({views,options,signal,progress,file,source,workerSource}) {
+async function recordReviewVideo({views,options,signal,progress,file,source,workerSource,catalogSnapshot}) {
     if(!file||!source)throw new Error("Abrí la carpeta del modelo para exportar el recorrido.");
     const viewport={width:Math.round(options.w),height:Math.round(options.h),ratio:1};
     const {fps,timeline}=options;
@@ -7886,7 +8515,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const worker=new Worker(url);URL.revokeObjectURL(url);
     const cancelled=()=>{if(signal.aborted)throw new DOMException("Exportación cancelada.","AbortError");};
     let waiting, next=0, baseOrigin, origin, encoder;
-    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0;
+    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0, preparedMeshHits=0;
     const maxBytes=Math.min(400,Math.max(128,(navigator.deviceMemory||4)*55))*1024*1024;
     const collected=new Set(), best=new Map();
 
@@ -7966,8 +8595,9 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality});
         const indexStart=performance.now();
         progress("Preparando el índice para el video…");
-        const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,
+        const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,catalogSnapshot,
             quiet:true,video:true,...viewport,pixels:5},"ready");
+        renderer.aspectNames(new Map(model.aspects??[]));
         const indexMs=performance.now()-indexStart;
         const prepared=[];
         const cache=new Map();
@@ -7979,7 +8609,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             }
             return values.map(uid=>cache.get(uid));
         };
-        for(const [index,view] of views.entries()){
+        for(const view of views){
             cancelled();
             const camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true), angles=view.angles;
             const fov=view.appearance?.fov??60, frustum=sceneFrustum(camera,angles,viewport,fov,model.frame);
@@ -7997,6 +8627,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 partMask:view.partVisibility?{defaultVisible:view.partVisibility.defaultVisible,exceptions:await parts(view.partVisibility.exceptions)}:null, lines:view.selectionBounds && (!view.appearance?.selectionMode || view.appearance?.selectionMode==="box")
                     ?boxSegments(view.selectionBounds,[240,33,40],4):undefined});
         }
+        await renderer.warmMaterials(prepared.flatMap(view=>[...new Set(view.paint.values())]));
         let until=-1, signature;
         async function prepareSegment(first){
             const start=performance.now();
@@ -8011,8 +8642,9 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 baseOrigin=null;totalBytes=0;overflow=false;
                 collected.clear();best.clear();
                 for(const {camera,frustum,disabled,minimumPixels} of scenes.values()){
-                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,
+                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,video:true,
                         aspects:disabled,minimumPixels},"scene-end");
+                    preparedMeshHits+=done.preparedMeshHits??0;
                     if(overflow)break;
                     if(!done.parts&&done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
                 }
@@ -8028,7 +8660,8 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 return true;
             }
         }
-        let index=0, elapsed=0, active, reportAt=0, date, previousDate, dateFrame=0, colors, lastStatic, tiled, order, staticCopy;
+        let index=0, elapsed=0, active, reportAt=0, date, dateFrame=0, colors, lastStatic, tiled, temporalPass, staticCopy;
+        const events=timeline&&(timeline.events??createTimelineEvents(timeline.tasks));
         const fadeFrames=Math.ceil(timelineFadeSeconds*fps);
         const endFade=timeline?.smooth?Math.min(frameCount-1,fadeFrames):0;
         for(let n=0;n<frameCount;n++){
@@ -8047,30 +8680,32 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             if(timeline){
                 const progress=Math.min(1,n/Math.max(1,frameCount-1-endFade)), days=(timeline.end-timeline.start)/reviewDay;
                 const now=timeline.start+Math.floor(days*progress)*reviewDay;
-                if(now!==date){
-                    previousDate=date??now;date=now;dateFrame=n;
+                const previousDate=date??now, changed=!temporalPass||events.epoch(previousDate)!==events.epoch(now);
+                date=now;
+                if(changed){
+                    dateFrame=n;
                     const eye=viewRay(current.camera,current.angles,appearance.fov,viewport,viewport.width/2,viewport.height/2).origin;
-                    timeline.eye=eye;
-                    order=timeline.smooth&&previousDate!==date?timelineOrder(timeline.tasks,previousDate,date,timeline.geometry,eye):null;
+                    temporalPass=timelinePass(timeline.tasks,{...timeline,eye},events,previousDate,date,timeline.smooth);
                 }
-                const mix=order?.size?Math.min(1,(n-dateFrame)/fadeFrames):1;
-                if(dateFrame===n||order?.size&&n-dateFrame<=fadeFrames){
-                    const snapshot=timelineSnapshot(timeline.tasks,timeline,date,previousDate,mix,order);
+                const mix=temporalPass.animated?Math.min(1,(n-dateFrame)/fadeFrames):1;
+                if(changed||temporalPass.animated&&n-dateFrame<=fadeFrames){
+                    const snapshot=temporalPass.at(mix);
                     renderer.setStyles(new Map([...view.paint,...snapshot.colors]),view.neutralCustom);
                     renderer.visibility(new Set([...view.hide,...snapshot.hidden]),view.only);
                 }
             }
-            const stationary=!blend&&!timeline&&!tiled&&appearance.background!=="clouds"?view:null;
+            const stableTimeline=timeline&&(!temporalPass.animated||n-dateFrame>=fadeFrames);
+            const stationary=!blend&&(!timeline||stableTimeline)&&!tiled&&appearance.background!=="clouds"?(temporalPass??view):null;
             if(!stationary||stationary!==lastStatic){
                 renderer.draw(current.camera,current.angles,viewport,appearance,view.groundLevel??model.ground,Infinity,view.modelReach,view.lines,true);
                 g.drawImage(sceneCanvas,0,0);
                 if(options.compass){compass.draw(appearance.compass??"cube",current.angles,true);g.drawImage(compassCanvas,viewport.width-compassWidth,0);}
-                if(stationary&&options.labels){
+                if(stationary&&(options.labels||timeline?.stamp)){
                     if(!staticCopy){staticCopy=document.createElement("canvas");staticCopy.width=viewport.width;staticCopy.height=viewport.height;}
                     staticCopy.getContext("2d").drawImage(target,0,0);
                 }
             }
-            else if(options.labels)g.drawImage(staticCopy,0,0);
+            else if(options.labels||timeline?.stamp)g.drawImage(staticCopy,0,0);
             lastStatic=stationary;
             if(options.labels){
                 const distance=cameraDistance(current.camera,appearance.fov,viewport.width,viewport.height), direction=cameraAxes(current.angles).eye;
@@ -8110,7 +8745,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         }
         const flushStart=performance.now();
         const result=await encoder.finish();
-        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart});
+        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart,preparedMeshHits});
         return result;
     } finally {
         signal.removeEventListener("abort",onAbort);worker.terminate();
@@ -8122,7 +8757,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const $ = id => document.getElementById(id);
     const canvas = $("map"), canvas3d = $("meshView"), context = canvas.getContext("2d", { alpha: false });
     const planner = createLoadingSimulation();
-    const workerSource = [createModelCore, createLoadingSimulation, createCatalogCache, createGeometryRays, createMeshReader, createProceduralReader,createAttributeReader,createFilterEngine,createSearchPreview]
+    const workerSource = [createModelCore, createLoadingSimulation, createCatalogCache, createGeometryRays, createMeshReader, createProceduralReader,createPreparedMeshCache,createAttributeReader,createFilterEngine,compileSpreadsheetStyles,createSearchPreview]
         .map(factory => factory.toString()).concat(`(${runViewerWorker.toString()})();`).join("\n");
     const viewport = { width: 1, height: 1, ratio: 1 };
     const modelFile = /^(?:(?:lod(?:[0-9]|[12][0-9]|3[01])nodes|proceduralnodes)\/[0-9]{1,10}\.bytes|attributeLookupGroups\/(?:AttributeLookupMapping|[0-9]{1,5})\.bytes|attributeStringStore\/attributeStringStore\.bytes|attributes\.xlsx|attributedata\.xlsx)$/i;
@@ -8135,7 +8770,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const attributeRows=new WeakMap();
     let attributeSelectionMs=null,indexedAttributeGroups=0,menuRow=null, customLoad, customReady=false, shownAttributes;
     let aspectNames=new Map(), disabledAspects=null, selectedParts=null, selectedPartBounds=null;
-    let selectedIds = new Set(), hiddenIds = new Set(), isolatedIds = null, emphasis = false;
+    let selectedIds = new Set(), hiddenIds = new Set(), isolatedIds = null, emphasis = false, partVisibilitySettings=null;
     let preview3d = false, zoomMode = false, walking = false, walkReady = false, lastPrefetch = 0, animation = 0;
     const filterDialog = createFilterDialog(filterEngine, filter => beginSearch(filter, true));
     const arrowKeys=new Set(["arrowleft","arrowright","arrowup","arrowdown"]), walkKeys=new Set(["a","d","w","s"]);
@@ -8151,7 +8786,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const review = createReviewTools({
         target:setTargeting, redraw, clip:applyClip, bounds:reviewBounds, selected:()=>[...selectedIds], appearance:applyReviewAppearance,
         settings:()=>preferences.current,eye:()=>{const direction=cameraAxes(angles).eye;return viewTarget(camera).map((v,i)=>v+direction[i]*distanceFor(camera));},attributeFields:quantityFields,objectCount:()=>index?.objects??0,
-        identity:reviewIdentity,nativeParts:uids=>requestReview("review-native-parts",{uids}),aspectNames:()=>[...new Set(aspectNames.values())], query:reviewQuery, cancelQuery:cancelReviewQuery, capture:reviewCapture, restore:reviewRestore, preview:reviewPreview,
+        identity:reviewIdentity,nativeParts:uids=>requestReview("review-native-parts",{uids}),aspectNames:()=>[...new Set(aspectNames.values())],aspectEntries:()=>aspectNames,query:reviewQuery, cancelQuery:cancelReviewQuery, capture:reviewCapture, restore:reviewRestore, preview:reviewPreview,
         timelineGeometry:async ids=>new Map(await requestReview("review-spatial",{ids})),
         profile:reviewProfile, notify:showError, customFile:reviewCustomFile, video:(...args)=>exportReviewVideo(...args)
     });
@@ -8365,6 +9000,22 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             });
             if(origin!==source||(await poll()).stamp!==update.stamp)return;
             if(origin!==source||reviewBusy())return;
+            let restored;
+            if(state==="ready"&&camera){
+                const snapshot=await review.capture("",0,0);
+                const resolve=values=>!values.length?Promise.resolve([]):new Promise((resolve,reject)=>{
+                    const ticket=++reviewSerial;
+                    const timer=setTimeout(()=>{next.removeEventListener("message",done);reject(new Error("No se resolvieron las vistas en la revisión nueva."));},8000);
+                    function done({data}){
+                        if(data.type!=="review-identity"||data.ticket!==ticket)return;
+                        next.removeEventListener("message",done);clearTimeout(timer);resolve(data.values);
+                    }
+                    next.addEventListener("message",done);
+                    next.postMessage({type:"review-identity",ticket,values,resolve:true});
+                });
+                restored=await review.prepare(snapshot,resolve);
+            }
+            if(origin!==source||reviewBusy())return;
             worker.terminate();worker=next;refreshWorker=null;
             discardSceneMessages();request++;
             connectWorker(next);
@@ -8372,11 +9023,16 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             for(const {reject} of reviewRequests.values())reject(new Error("La revisión de la maqueta cambió."));
             reviewRequests.clear();
             customLoad?.abort();customLoad=null;customReady=false;
-            hiddenIds=new Set();isolatedIds=null;appearanceHidden=new Set();
-            review.initialize(remote.base.split("/").at(-2));
             renderer?.invalidateModel();scenePlan=displayedPlan=null;
-            renderer?.partVisibility(null);renderer?.visibility(hiddenIds,null);
-            setFilterActive(false);resetSearch();
+            resetSearch();
+            if(restored){
+                review.adopt(restored);
+                restoreReviewState(restored);
+            }else{
+                hiddenIds=new Set();isolatedIds=partVisibilitySettings=null;appearanceHidden=new Set();
+                review.initialize(remote.base.split("/").at(-2));
+                renderer?.partVisibility(null);renderer?.visibility(hiddenIds,null);setFilterActive(false);
+            }
             receive({...message,updated:true});
         } catch { /* A changing source is retried while the published revision remains navigable. */ }
         finally {
@@ -8392,7 +9048,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         discardSceneMessages();
         clearTimeout(refreshTimer);refreshWorker?.terminate();refreshWorker=null;refreshReject?.();refreshReject=null;
         refreshingModel=false;modelStamp=null;
-        previewCoveragePending=false;
+        previewCoveragePending=false;partVisibilitySettings=null;
         clearTimeout(cameraSaveTimer);saveLastCamera();restoredCamera=null;
         clearTimeout(viewTimer);
         viewTimer = null;
@@ -8515,7 +9171,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             previewCoveragePending=false;
             $("findObject").disabled = $("searchUid").disabled = false;
             frame = message.frame;
-            aspectNames=new Map(message.aspects);updateAspects(preferences.current,true);
+            aspectNames=new Map(message.aspects);renderer?.aspectNames(aspectNames);updateAspects(preferences.current,true);
             modelReach = Math.hypot(frame[2] - frame[0], frame[3] - frame[1]) * 3;
             groundLevel = message.ground;
             if(source?.remote&&message.geometryParts){
@@ -8527,7 +9183,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             if (!canKeep) fit(false);
             $("loadBox").hidden = true;
             if (message.geometryParts){
-                enter3d(!canKeep);
+                enter3d(!canKeep,!!message.updated);
                 if(!canKeep&&restoredCamera&&preferences.current.openView==="last")reviewPreview(restoredCamera,true);
             }
             else { meshMode = false; canvas3d.hidden = true; canvas.hidden = false; queueView(); }
@@ -8744,6 +9400,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             }
         }, () => { if (state !== "ready" && !drawData) showStartupLogo(); });
         renderer.selectionStyle(preferences.current.selectionMode);
+        renderer.aspectNames(aspectNames);
         renderer.aspects(disabledAspects);
     }
 
@@ -8789,7 +9446,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         canvas3d.hidden = true;
     }
 
-    function enter3d(resetFrame = false) {
+    function enter3d(resetFrame = false, preserveSelection=false) {
         if (!index?.geometryParts && !preview3d) return;
         try { ensureRenderer(); }
         catch (error) { showError(error.message); queueView(); return; }
@@ -8798,7 +9455,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         canvas3d.hidden = false;
         if (resetFrame) fit(true);
         else overviewDistance = distanceFor(overviewCamera(true));
-        clearSelection();
+        if(!preserveSelection)clearSelection();
         queueView(0);
     }
 
@@ -9866,22 +10523,30 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         return Number.isFinite(renderer.hit(ray,true,undefined,Math.max(.001,length-.045)))?null:projected;
     }
     function reviewCapture(){
+        const partVisibility=partVisibilitySettings?{defaultVisible:partVisibilitySettings.defaultVisible,
+            exceptions:[...partVisibilitySettings.exceptions].map(([id,parts])=>[id,[...parts]])}:null;
         return {camera:{...camera},angles:{...angles},appearance:{...preferences.current,routes:undefined,navigation:undefined,searchFields:undefined,controlsVisible:undefined,controlTab:undefined},
-            selection:[...selectedIds],selectionParts:selectedParts?[...selectedParts].map(([id,parts])=>[id,[...parts]]):[],filter:activeFilter,hidden:[...hiddenIds],isolated:isolatedIds?[...isolatedIds]:null,emphasis,filterActive,groundLevel,modelReach,elevationRange:elevationRange(projectExtent,groundLevel)};
+            selection:[...selectedIds],selectionParts:selectedParts?[...selectedParts].map(([id,parts])=>[id,[...parts]]):[],filter:activeFilter,hidden:[...hiddenIds],isolated:isolatedIds?[...isolatedIds]:null,partVisibility,emphasis,filterActive,groundLevel,modelReach,elevationRange:elevationRange(projectExtent,groundLevel)};
     }
     function reviewPreview(view,final=false){
         camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true);angles={...view.angles};moved=true;
         navigationAnchor=wheelTarget=focused=null;
         queueView(final?0:125);
     }
-    function reviewRestore(view){
+    function restoreReviewState(view){
         hiddenIds=new Set(view.hidden);isolatedIds=view.isolated?new Set(view.isolated):null;
-        renderer?.partVisibility(view.partVisibility);updateVisibility();setSelection(view.selection,false,null,undefined,view.parts,view.selectionBounds);setEmphasis(!!view.emphasis);setFilterActive(!!view.filterActive);activeFilter=view.filter??null;
+        partVisibilitySettings=view.partVisibility;renderer?.partVisibility(partVisibilitySettings);updateVisibility();setSelection(view.selection,false,null,undefined,view.parts,view.selectionBounds);setEmphasis(!!view.emphasis);setFilterActive(!!view.filterActive);activeFilter=view.filter??null;
+    }
+    function reviewRestore(view){
+        restoreReviewState(view);
         if(view.appearance) preferences.save(Object.fromEntries(Object.entries(view.appearance).filter(([,value])=>value!==undefined)));
         reviewPreview(view,true);
     }
-    function exportReviewVideo(views,options,signal,progress){
-        return recordReviewVideo({views,options,signal,progress,file:activeModelFile,source,workerSource});
+    async function exportReviewVideo(views,options,signal,progress){
+        const file=activeModelFile, original=source;
+        const catalogSnapshot=navigator.deviceMemory>=8?await requestReview("review-export-index",{}).catch(()=>null):null;
+        signal.throwIfAborted();
+        return recordReviewVideo({views,options,signal,progress,file,source:original,workerSource,catalogSnapshot});
     }
 
     function setFilterActive(value) {
@@ -10059,7 +10724,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 const button=view.buttons.get(object.id)??document.createElement("button");
                 button.type="button";
                 button.dataset.uid=object.uid;
-                button.title="Doble clic para enfocar";
+                button.title="Enfocar elemento";
                 markSearchResult(button,object.id);
                 const text=value.trim()?value:"(Vacío)";
                 if(button.textContent!==text)button.textContent=text;
@@ -10090,10 +10755,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         if(filterActive||filterPending)setFilterActive(false);
         searchSelectionPending=filterPending=false;
         selectObject(object.id,event.ctrlKey,object,false);
-    });
-    $("searchResults").addEventListener("dblclick",event=>{
-        const object=searchItems.get(event.target.closest("button"));
-        if(object&&!event.ctrlKey)focusObject(object);
+        if(!event.ctrlKey)focusObject(object);
     });
 
     function selectSearchMatches(){
@@ -10167,6 +10829,27 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         event.target.value = "";
     });
     $("saveConfig").addEventListener("click", preferences.download);
+    let availableVersion;
+    async function updateApp(install){
+        const check=$("checkUpdate"), prepare=$("prepareUpdate"), status=$("updateStatus");
+        if(!directSession){status.textContent="Abrí el visor con el lanzador para buscar actualizaciones.";return;}
+        if(install&&!availableVersion)return;
+        check.disabled=prepare.disabled=true;
+        status.textContent=install?"Descargando y verificando la actualización…":"Consultando GitHub…";
+        try{
+            const response=await fetch("/api/update",{method:install?"POST":"GET",headers:{"X-PlantaMinima-Session":directSession},
+                body:install?availableVersion:undefined,mode:"same-origin",redirect:"error",signal:AbortSignal.timeout(90000)});
+            const result=await response.json();
+            if(!response.ok)throw new Error(result.error??"No se pudo consultar la actualización.");
+            availableVersion=result.version;
+            prepare.hidden=!availableVersion;
+            status.textContent=install?`Versión ${result.prepared} verificada. Cerrá todas las pestañas del visor para instalarla y volvé a abrirlo.`:
+                availableVersion?`Está disponible Planta Mínima Web ${availableVersion}.`:"GitHub todavía no ofrece un paquete más nuevo.";
+        }catch(error){status.textContent=error.message;}
+        finally{check.disabled=prepare.disabled=false;}
+    }
+    $("checkUpdate").onclick=()=>updateApp(false);
+    $("prepareUpdate").onclick=()=>updateApp(true);
     async function modelCache(method){
         const target=source?.remote;
         if(!target)return;

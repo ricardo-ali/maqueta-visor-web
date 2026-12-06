@@ -30,9 +30,28 @@ function readTourState(parts) {
     const state = JSON.parse(text+decoder.decode());
     const validPoint = value => Array.isArray(value) && value.length===3 && value.every(v=>Number.isFinite(v)&&Math.abs(v)<1e15);
     const ids = values => Array.isArray(values) ? values.filter(id=>typeof id==="string"&&tourUid.test(id)) : [];
-    const colors = values => Array.isArray(values) ? values.filter(entry=>Array.isArray(entry)&&typeof entry[0]==="string"&&tourUid.test(entry[0])&&
-        Array.isArray(entry[1])&&entry[1].length===4&&entry[1].slice(0,3).every(n=>typeof n==="number"&&n>=0&&n<=1)&&
-        Number.isInteger(entry[1][3])&&entry[1][3]>=0&&entry[1][3]<=8) : [];
+    function readMaterial(value,layered=true){
+        if(!Array.isArray(value)||value.length<4||value.slice(0,3).some(n=>!Number.isFinite(n)||n<0||n>1)||
+            !Number.isInteger(value[3])||value[3]<0||value[3]>8)return null;
+        const material=value.slice(0,4);
+        if(Number.isFinite(value[4])&&value[4]>=0&&value[4]<=1)material[4]=value[4];
+        if(Number.isFinite(value[8])&&value[8]>=.01&&value[8]<=10000)material[8]=value[8];
+        if(value[10]===true)material[10]=true;
+        if(layered&&Array.isArray(value[9])){
+            const rows=value[9].slice(0,128).flatMap(row=>{
+                if(!Array.isArray(row))return [];
+                const [aspect,style]=row, valid=readMaterial(style,false);
+                return valid&&(typeof aspect==="string"&&aspect.length<=256||Number.isInteger(aspect)&&aspect>=0)?[[aspect,valid]]:[];
+            });
+            if(rows.length)material[9]=rows;
+        }
+        return material;
+    }
+    const colors = values => Array.isArray(values) ? values.flatMap(entry=>{
+        if(!Array.isArray(entry)||typeof entry[0]!=="string"||!tourUid.test(entry[0]))return [];
+        const color=readMaterial(entry[1]);
+        return color?[[entry[0],color]]:[];
+    }) : [];
     const appearance = {};
     const settings = state.appearance ?? {};
     if (Object.hasOwn(viewerBackgrounds,settings.background)) appearance.background = settings.background;
@@ -64,7 +83,8 @@ function readTourState(parts) {
         selection: ids(state.selection), hidden: ids(state.hidden), isolated: Array.isArray(state.isolated)?ids(state.isolated):null,
         paints: colors(state.paints), styling: colors(state.styling),
         labels: Array.isArray(state.labels)?state.labels.filter(label=>validPoint(label?.point)&&typeof label.text==="string")
-            .map(({text,point,uid,visible})=>({text,point,uid:typeof uid==="string"&&tourUid.test(uid)?uid:null,visible:!!visible})):[],
+            .map(({text,point,uid,visible,leader,part})=>({text,point,uid:typeof uid==="string"&&tourUid.test(uid)?uid:null,visible:!!visible,
+                ...(typeof leader==="boolean"?{leader}:{}),...(Number.isInteger(part)?{part}:{})})):[],
         labelFormat:{size:Number.isFinite(format.size)?Math.min(48,Math.max(8,format.size)):13,
             color:hex(format.color)?format.color:"#273444", background:hex(format.background)?format.background:"#fff8de",
             leader:format.leader!==false,length:Number.isFinite(format.length)?Math.min(30,Math.max(0,format.length)):.6},

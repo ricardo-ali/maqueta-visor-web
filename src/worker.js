@@ -52,6 +52,10 @@ function runViewerWorker() {
     const cacheLimit = Math.min(224, Math.max(40, memoryGiB * 28)) * 1024 * 1024;
     const expansion = Math.min(8, Math.max(1, memoryGiB));
     const procedurals = createProceduralReader(model, meshes, rays, expansion);
+    const preparedMeshes=createPreparedMeshCache();
+    const preparedKeys=new Set();
+    let preparedDisk, reusePrepared=false, modelKey="";
+    let revisionStamp;
     let fileRequest = 0, cacheBytes = 0, latestScene = null, processing = false, publishCatalog;
     const pause = delay => new Promise(resolve => setTimeout(resolve, delay));
     const batchCatalog = new Map();
@@ -563,6 +567,31 @@ function runViewerWorker() {
         const controller = new AbortController();
         reviewJob = controller;
         const { signal } = controller, { ticket, rules, fields, selected, filter, classify, profile } = command;
+        if(command.styleRules){
+            const matcher=compileSpreadsheetStyles(command.styleRules,command.first), matches=[];
+            if(matcher.fields.size===1&&matcher.fields.has("uid")&&command.styleRules.every(rule=>rule.clauses.every(([,value])=>!rule.glob||!value.includes("*")))){
+                for(const uid of new Set(command.styleRules.flatMap(rule=>rule.clauses.map(([,value])=>value)))){
+                    const id=findUidId(uid,command.styleRules.length>4), matched=matcher.match({uid});
+                    if(id>=0&&matched)matches.push([id,matched]);
+                }
+                send({type:"review-result",ticket,matches,errors:0});
+                return;
+            }
+            let reviewMatched,errors=0,last=performance.now();
+            await attributes.scan({fields:matcher.fields,test:row=>{
+                reviewMatched=matcher.match(row);
+                return !!reviewMatched;
+            },onMatch:uid=>{
+                const id=findUidId(uid,true);
+                if(id>=0)matches.push([id,reviewMatched]);
+            }},signal,(_,read,total,failed)=>{
+                errors=failed;
+                const now=performance.now();
+                if(now-last>250){last=now;send({type:"review-progress",ticket,read,total});}
+            },remote?.network?3:2,null,remote?.network?(ids,signal)=>bundleAttributes(ids,signal):undefined);
+            if(!signal.aborted)send({type:"review-result",ticket,matches,errors});
+            return;
+        }
         const normalize = value => String(value ?? "").trim().toLowerCase();
         const links = new Map(), counts = new Map(), matches = [];
         rules?.forEach(({field,value}, id) => {
@@ -731,6 +760,7 @@ function runViewerWorker() {
                 const close = command.close;
                 const opening = partial;
                 const plan = meshes.plan(projection, command.camera, command.pixels, detail, close?.id, allowObject, opening ? 0 : coverage, command.clip,0,command.aspects,command.minimumPixels);
+                if(opening&&projection.catalog.count>=128000)plan.groups=meshes.openingGroups(plan.groups,command.camera,plan.axis);
                 if (opening) plan.groups = plan.groups.slice(0, projection.catalog.count>=128000?18:12);
                 const retained=resolveResidency(command,plan);
                 const upgrades = close && allowObject(close.id) ? meshes.closeGroups(projection, close.id, memoryGiB,command.aspects) : [];
@@ -893,7 +923,20 @@ function runViewerWorker() {
                                 if (!hit) status.bytes += node.compressed;
                                 group={...missingParts(group),stamp:node.stamp};
                                 if(!group.parts.size){status.completed++;continue;}
-                                batch = reader.pack(node, group, plan);
+                                const diskKey=preparedDisk&&!opening&&stage!=="background"&&(detail>0||command.video)&&
+                                    preparedMeshes.key(modelKey,group.path,node.stamp,group,plan);
+                                if(diskKey&&(reusePrepared||preparedKeys.has(diskKey)))batch=await preparedMeshes.get(diskKey,group).catch(()=>null);
+                                if(!active())return;
+                                if(batch)status.preparedMeshHits=(status.preparedMeshHits??0)+1;
+                                else{
+                                    batch=reader.pack(node,group,plan);
+                                    if(diskKey)try{
+                                        if(preparedMeshes.store(preparedDisk,diskKey,batch)){
+                                            if(preparedKeys.size>=96)preparedKeys.delete(preparedKeys.values().next().value);
+                                            preparedKeys.add(diskKey);
+                                        }
+                                    }catch{}
+                                }
                                 reportOmissions(batch, group);
                                 if(group.refresh&&batch.omitted)status.refreshErrors++;
                                 if (batch.deferred?.size) {
@@ -1055,9 +1098,11 @@ function runViewerWorker() {
 
     function announce(view, start, viewport,stamp,indexCache=false,indexPhases) {
         projection = view;
+        revisionStamp=stamp;
         const {catalog}=view;
         uidBuckets = null;
         partial = false;
+        reusePrepared=indexCache||!!viewport.catalogSnapshot;
         send({ type: "ready", aspects:[...catalog.aspects], objects: catalog.count, parts: catalog.parts, procedural: catalog.procedural,
             frame: projection.frame, ground: estimateGround(projection, viewport), axis: projection.axis, extent: Array.from(catalog.extent),
             geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache,indexPhases });
@@ -1074,7 +1119,16 @@ function runViewerWorker() {
             if (command.type === "open") {
                 const start = performance.now();
                 remote = command.remote ?? null;
+                modelKey=remote?.base.split("/").at(-2)??"";
+                if(modelKey&&memoryGiB>=4)preparedMeshes.open().then(db=>{preparedDisk=db;}).catch(()=>{});
                 const indexCache=createCatalogCache(model);
+                if(command.video&&command.catalogSnapshot&&memoryGiB>=4&&command.expectedStamp===command.catalogSnapshot.stamp){
+                    try{
+                        const cached=indexCache.decode(await command.catalogSnapshot.payload.arrayBuffer());
+                        announce(cached,start,command,command.catalogSnapshot.stamp,true);
+                        return;
+                    }catch{ /* A failed snapshot can fall through to the same source revision. */ }
+                }
                 const stamp=remote?.stamp;
                 const compressed=typeof CompressionStream==="function";
                 const file=remote&&stamp?remote.base+(compressed?"catalog-gzip-v1":"catalog-v1"):null;
@@ -1170,10 +1224,14 @@ function runViewerWorker() {
                         }catch{send({type:"index-saved",saved:false});}
                     };
                 }
+            } else if(command.type==="review-export-index"){
+                const payload=!partial&&projection&&memoryGiB>=8?createCatalogCache(model).encode(projection):null;
+                send({type:"review-export-index-result",ticket:command.ticket,values:payload?{payload,stamp:revisionStamp}:false});
             } else if(command.type==="check-geometry"){
                 await checkGeometry(command.batches).catch(()=>{});
             } else if(command.type==="clear-derived"&&remote){
-                await procedurals.clearPersistent(remote.base.split("/").at(-2)+"/").catch(()=>{});
+                preparedKeys.clear();
+                await Promise.allSettled([procedurals.clearPersistent(modelKey+"/"),preparedMeshes.clear(modelKey)]);
             } else if (command.type === "node-response") {
                 const pending = pendingFiles.get(command.request);
                 if (pending) {

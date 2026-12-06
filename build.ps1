@@ -8,7 +8,7 @@ if ($version -cnotmatch '^\d+(?:\.\d+){2,3}$') { throw 'VERSION debe contener un
 $styles = [IO.File]::ReadAllText((Join-Path $source 'style.css'), $utf8)
 $settings = [IO.File]::ReadAllText((Join-Path $root 'configuracion.json'), $utf8) | ConvertFrom-Json | ConvertTo-Json -Depth 8 -Compress
 $settings = $settings.Replace('<', '\u003c')
-$parts = foreach ($name in 'model.js','planner.js','catalog_cache.js','geometry_rays.js','meshes.js','procedural.js','attributes.js','filter.js','filter_dialog.js','worker.js','scene_view.js','render3d.js','startup_logo.js','preferences.js','toolbar.js','compass.js','workbook.js','model_styles.js','native_review.js','review_tours.js','review.js','webm.js','mp4.js','review_video.js','ui.js') {
+$parts = foreach ($name in 'model.js','planner.js','catalog_cache.js','geometry_rays.js','meshes.js','procedural.js','prepared_mesh_cache.js','attributes.js','filter.js','style_profile.js','filter_dialog.js','worker.js','scene_view.js','render3d.js','startup_logo.js','preferences.js','toolbar.js','compass.js','workbook.js','model_styles.js','native_review.js','review_tours.js','review.js','webm.js','mp4.js','review_video.js','ui.js') {
     [IO.File]::ReadAllText((Join-Path $source $name), $utf8)
 }
 $materialNames = 'grava','piedra-partida','asfalto','arena','pasto','bosque','hormigon','desierto-patagonia'

@@ -12,6 +12,7 @@
     [switch]$RequireMigration,
     [switch]$RequireReview,
     [switch]$RequireNativeStyles,
+    [string]$StyleWorkbook,
     [switch]$RequireAttributeMenu,
     [switch]$RequireMigrationParity,
     [switch]$RequireCompassAlignment,
@@ -207,12 +208,16 @@ try {
     'PASS logo giratorio, barra, panel acoplado, tabs y listado de maquetas'
     $order=Read-Js @'
 (() => {
-    const rows=[...document.querySelector("#panelOptions .options").children];
-    const keys=rows.map(row=>row.id||row.querySelector("select,input")?.id);
-    const ids=["openView","aspectControls","transparency","compass","background","ground","groundColorRow","selectionMode","selectByPart",
-        "textureMode","wheelGain","lighting","ambient","minimumPixels","fov","measureUnit","contours"];
-    return keys.join()===ids.join()&&document.querySelector("#selectionMode").parentElement.firstChild.textContent==="Seleccionado"&&
-        document.querySelector("#fov").parentElement.firstChild.textContent==="Perspectiva"&&document.querySelector("#linkConfig").textContent==="Abrir Configuración";
+    const groups=[...document.querySelectorAll("#panelOptions .options > fieldset")];
+    const controls=group=>[...group.querySelectorAll("select,input")].map(node=>node.id).join();
+    const general=groups[4], update=document.querySelector("#checkUpdate");
+    return groups.map(group=>group.querySelector("legend").textContent).join()==="Geometría visible,Vista,Selección,Medición,General"&&
+        controls(groups[1])==="openView,transparency,contours,compass,background,ground,groundColor,textureMode,lighting,ambient,minimumPixels,fov"&&
+        controls(groups[2])==="selectionMode,selectByPart,wheelGain"&&controls(groups[3])==="measureUnit,measurePrecision"&&
+        document.querySelector("#selectionMode").parentElement.firstChild.textContent==="Seleccionado"&&
+        document.querySelector("#fov").parentElement.firstChild.textContent==="Perspectiva"&&document.querySelector("#linkConfig").textContent==="Abrir Configuración"&&
+        [...general.querySelectorAll("button")].at(-1)===update&&update.textContent==="Buscar Actualización"&&
+        !general.hidden&&document.querySelector("#modelMaintenance").hidden;
 })()
 '@
     if(!$order){throw 'El orden o los nombres de Opciones cambiaron.'}
@@ -339,6 +344,20 @@ try {
         throw ('El cielo o el suelo no respondió a la cámara. ' + ($weather | ConvertTo-Json -Compress))
     }
     'PASS celeste, color del suelo y paralaje del cielo nuboso'
+    if($StyleWorkbook){
+        Read-Js 'window.styleProbe=document.createElement("input");styleProbe.type="file";styleProbe.id="styleProbe";document.body.append(styleProbe)' | Out-Null
+        Set-Input '#styleProbe' $StyleWorkbook
+        $profile=Read-Js @'
+(async()=>{
+    const {rules,first}=await readSpreadsheetStyles(styleProbe.files[0]);
+    styleProbe.remove();
+    return {rules:rules.length,native:first,patterns:rules.filter(rule=>rule.style[3]>0).length,
+        hasWildcard:rules.some(rule=>rule.clauses.some(([,value])=>value.includes("*")))};
+})()
+'@
+        if(!$profile.native -or $profile.rules -lt 1 -or $profile.patterns -lt 1 -or !$profile.hasWildcard){throw 'No se leyeron los estilos y patrones originales.'}
+        "PASS workbook original · $($profile.rules) reglas, $($profile.patterns) patrones"
+    }
     if($RequireMigrationParity){
         $parity=Invoke-Cdp 'Runtime.evaluate' @{awaitPromise=$true;returnByValue=$true;expression=@'
 (async()=>{
@@ -365,6 +384,22 @@ try {
         recovered.selectionParts[0][1][0]===7&&recovered.labels[0].text==="A\nB"&&recovered.clip.join()===edited.clip.join()&&
         JSON.stringify(recovered.appearance)===JSON.stringify(edited.appearance)&&recovered.filter.children[0].value==="A"&&
         recovered.hold===4.25&&recovered.transition===.75,"Ida y vuelta con Excel XML nativo");
+    const nativeStyles=spreadsheetStyleRules([
+        ["Color","Condition","Aspect","GroupName","Pattern","PatternSize"],
+        ["#FFFFFF80","Task=Piping&Name=Vessel*","Physical","","patrones\\grava.png",2.5],
+        ["#AA5500","Name=Vessel*","","","",""],["#006600","Name=Vessel*","","","",""]
+    ]);
+    const styleMatcher=compileSpreadsheetStyles(nativeStyles.rules,nativeStyles.first);
+    verify(styleMatcher.match({task:"piping",name:"vessel-01"}).join()==="0,1"&&
+        styleMatcher.match({task:"cableway",name:"vessel-01"}).join()==="1"&&styleMatcher.match({name:"other"})===null,
+        "Perfil original con AND, comodines y primera coincidencia");
+    const originalStyle=aspectStyleRows([["physical",nativeStyles.rules[0].style],["",nativeStyles.rules[1].style]]);
+    const styledView={...view,styling:[[uid,originalStyle]]};
+    const patternRound=packNativeView(styledView,"test",{camera:{x:10,y:20,z:30},angles:{yaw:.13,pitch:.24},distance:42,half:24},
+        [[uid,7,20,2],[uid,8,20,5]],["Physical","Operation"],new Map([[2,"Physical"],[5,"Operation"]]));
+    const material=readNativeState(patternRound).styling[0][1];
+    const fg=materialForAspect(material,"physical",2), bg=materialForAspect(material,"operation",5);
+    verify(fg[3]===1&&fg[8]===2.5&&fg[4]===128/255&&bg[3]===0&&bg[0]===170/255,"Patrón original por aspecto y opacidad");
     const tasks=new Map([[1,{start:0,end:reviewDay}],[2,{start:0,end:reviewDay}]]),
         geometry=new Map([[1,[0,0,0,4,1,1,true]],[2,[10,0,0,11,1,1,false]]]);
     const flags={future:true,geometry,eye:[-2,0,0]}, order=timelineOrder(tasks,-reviewDay,0,geometry,flags.eye);
@@ -376,6 +411,10 @@ try {
     const linked=timelineOrder(tasks,-reviewDay,0,geometry,flags.eye);
     const revealed=timelineSnapshot(tasks,flags,0,-reviewDay,.85,linked);
     verify(linked.directions.get(2)===true&&revealed.colors.get(2)[7].get(8).reverse===true,"El avance sigue el codo conectado en el sentido de la línea");
+    const events=createTimelineEvents(tasks);
+    verify(events.epoch(100)===events.epoch(1000)&&events.between(1000,-reviewDay).size===2,"Fechas indexadas y búsqueda hacia atrás");
+    const progressive=timelinePass(tasks,flags,events,-reviewDay,0,true).at(.85);
+    verify(progressive.colors.get(2)[7].get(8).reverse===true,"Vista temporal incremental con el mismo trazado");
     const scene=document.createElement("canvas"), probe=createMeshRenderer(scene,()=>{},()=>{}), blit=document.createElement("canvas");
     blit.width=96;blit.height=72;const context=blit.getContext("2d");
     probe.begin([0,0,0]);probe.add({vertices:new Float32Array([-2,0,-2,2,0,-2,0,0,2]),colors:new Uint8Array([200,20,20,255,200,20,20,255,200,20,20,255]),indices:new Uint32Array([0,1,2]),opaque:3,partBounds:new Float32Array([-2,0,-2,2,0,2]),partEnds:new Uint32Array([3]),objectIds:new Uint32Array([0]),partIds:new Uint32Array([7]),aspects:new Uint32Array([2]),parts:1});probe.publish();
@@ -452,6 +491,24 @@ try {
     const pixel=context.getImageData(48,36,1,1).data;
     verify(pixel[0]>pixel[2],"Transparencias intercaladas en un mismo lote");
     layered.clear();
+    const testsCanvas=document.createElement("canvas"), occlusion=createMeshRenderer(testsCanvas,()=>{},()=>{});
+    occlusion.begin([0,0,0]);
+    const opaqueBatches=new Uint32Array(18_000);
+    for(let i=0;i<opaqueBatches.length;i++)opaqueBatches[i]=i%3;
+    for(const [y,span,color] of [[1,2,200],[0,.3,100],[-1,.3,50]]){
+        const bounds=Float32Array.of(-span,y,-span,span,y,span);
+        occlusion.add({vertices:Float32Array.of(-span,y,-span,span,y,-span,0,y,span),colors:Uint8Array.of(color,30,30,255,color,30,30,255,color,30,30,255),
+            bounds,partBounds:bounds,indices:opaqueBatches,opaque:opaqueBatches.length,partEnds:Uint32Array.of(opaqueBatches.length),objectIds:Uint32Array.of(color),parts:1});
+    }
+    occlusion.publish();
+    const place={x:0,y:0,z:0,span:6}, sizeProbe={width:96,height:72,ratio:1},
+        probeOptions={...defaultWebPreferences,ground:false,lighting:"flat",minimumPixels:0,probeOcclusion:true};
+    occlusion.draw(place,{yaw:0,pitch:0},sizeProbe,probeOptions,0,Infinity,100,null,true);
+    for(let i=0;i<12&&!occlusion.coverage().occludedBatches;i++)await new Promise(resolve=>setTimeout(resolve,35));
+    verify(occlusion.coverage().occludedBatches>=2,"Oclusión conservadora de dos lotes detrás de una superficie opaca");
+    occlusion.draw(place,{yaw:Math.PI,pitch:0},sizeProbe,probeOptions,0,Infinity,100,null,true);
+    verify(occlusion.coverage().occludedBatches===0,"Girar la cámara invalida la oclusión anterior");
+    occlusion.clear();
     const input=document.querySelector("#minimumPixels");input.value="37";input.dispatchEvent(new Event("change"));
     verify(JSON.parse(localStorage.getItem("planta-minima-web.v1")).minimumPixels===37,"Guardar el umbral editable");
     input.value="20";input.dispatchEvent(new Event("change"));
@@ -482,6 +539,18 @@ try {
     verify(history.residency().archived.includes(41),"Se conservan los buffers de la zona anterior");
     verify(history.resumeZone({x:0,y:0,z:0})&&history.residency().batches[0]===41,"Se recuperan los buffers sin volver a subirlos");
     history.clear();
+    const cache=createPreparedMeshCache(), database=await cache.open();
+    if(database){
+        const group={parts:new Map([["x",{id:"x",count:4096,objectId:3,partId:1,color:0xffffffff,aspect:0}]])};
+        const content={...triangle,aspects:Uint32Array.of(0),omitted:0}, space={axis:1,origin:[0,0,0]};
+        const key=cache.key("test", "lod0nodes/1.bytes","1-a",group,space);
+        cache.store(database,key,content);
+        group.parts.get("x").objectId=111;
+        const reused=await cache.get(cache.key("test","lod0nodes/1.bytes","1-a",group,space),group);
+        verify(reused?.indices.join()===content.indices.join()&&reused.objectIds[0]===111&&!await cache.get(cache.key("test","lod0nodes/1.bytes","1-b",group,space)),
+            "Geometría preparada por nodo, revisión y origen");
+        await cache.clear("test");
+    }
     const template={name:"Prueba",camera:{x:0,y:0,z:0,width:96,height:72,span:6},angles:{yaw:0,pitch:0},hold:.1,transition:.1};
     const sequence=Array.from({length:6},(_,i)=>({...template,camera:{...template.camera,x:i/4}}));
     const segments=[], videoWorker=`self.onmessage=({data})=>{
@@ -572,7 +641,7 @@ try {
     const route = [...document.querySelectorAll('#bookmarks tr')].find(row => row.cells[1].textContent === $directoryJson);
     if (!route) return false;
     window.openingSamples=[];
-    const start=performance.now(), limits=[5000,15000];
+    const start=performance.now(), limits=[2000,5000,10000,15000];
     const monitor=setInterval(()=>{
         const state=window.plantaMinimaStatus, ms=performance.now()-start;
         if(ms>=limits[0])openingSamples.push({ms:limits.shift(),parts:state.coverage?.parts??state.scene?.parts??0,triangles:state.coverage?.triangles??null});
@@ -597,6 +666,14 @@ try {
         }
         if ($ViewerUrl) { 'PASS apertura directa desde la fila, sin selector de carpetas' }
         else { 'PASS apertura y carga por zona en la maqueta real' }
+        if($StyleWorkbook){
+            Read-Js 'document.querySelector("#toolbar [data-action=paint]").click()' | Out-Null
+            Set-Input '#reviewBody input[type=file]' $StyleWorkbook
+            Read-Js '[...document.querySelectorAll("#reviewBody button")].find(b=>b.textContent==="Aplicar estilos por atributo").click()' | Out-Null
+            $styled=Wait-Viewer $AttributeTimeout 'plantaMinimaStatus.review.styled>0 && document.querySelector("#reviewStatus").textContent.includes("objetos con estilo")'
+            "PASS perfil original aplicado a $($styled.review.styled) objetos"
+            Read-Js 'document.querySelector("#reviewClose").click()' | Out-Null
+        }
         $first.scene | Format-List
         if($RequireCatalogCache -and !$first.index.indexCache){throw 'La reapertura no reutilizó el catálogo espacial.'}
         if($RefreshFixtureNode){
@@ -627,6 +704,23 @@ try {
             if(!$fixture.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase)-or
                 !$fixture.StartsWith($directory.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)-or
                 [IO.Path]::GetFileName($fixture) -cne 'octree.bytes'){throw 'La prueba de actualización requiere una maqueta temporal.'}
+            if($Uid){
+                if($Uid -cnotmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'){throw 'UID de prueba no válido.'}
+                Read-Js @"
+(() => {
+    document.querySelector("#tabSearch").click();
+    document.querySelector("#searchConfig").click();
+    const node=[...document.querySelectorAll("#reviewBody label")].find(label=>label.textContent==="UID").querySelector("input");
+    if(!node.checked)node.click();
+    [...document.querySelectorAll("#reviewBody button")].find(button=>button.textContent==="Guardar").click();
+    document.querySelector("#searchUid").value="$Uid";
+    document.querySelector("#searchForm").requestSubmit();
+})()
+"@ | Out-Null
+                Wait-Viewer 20 "document.querySelector('#searchResults button')?.dataset.uid==='$Uid'" | Out-Null
+                Read-Js 'document.querySelector("#searchResults button").click();document.querySelector("#toolbar [data-action=paint]").click();[...document.querySelectorAll("#reviewBody button")].find(button=>button.textContent==="Pintar").click()' | Out-Null
+                Wait-Viewer 10 'plantaMinimaStatus.selected===1&&plantaMinimaStatus.review.painted===1' | Out-Null
+            }
             $control=Read-Js 'JSON.stringify(plantaMinimaStatus.camera)'
             $stamp=(Get-Item -LiteralPath $fixture).LastWriteTimeUtc
             $save=$fixture+'.verification'
@@ -648,6 +742,10 @@ try {
                 $stampText= (Get-Item -LiteralPath $fixture).Length.ToString()+'-'+(Get-Item -LiteralPath $fixture).LastWriteTimeUtc.Ticks.ToString()
                 Wait-Viewer 80 "plantaMinimaStatus.index.stamp==='$stampText' && plantaMinimaStatus.phase==='done'" | Out-Null
                 if((Read-Js 'JSON.stringify(plantaMinimaStatus.camera)') -cne $control){throw 'La actualización cambió el encuadre.'}
+                if($Uid){
+                    if(!(Read-Js 'plantaMinimaStatus.selected===1&&plantaMinimaStatus.review.painted===1')){throw 'La actualización perdió la selección o el pintado.'}
+                    'PASS actualización con selección y pintado conservados por UID'
+                }
                 'PASS actualización de fuente con conservación del encuadre y de la vista válida'
             }finally{
                 if([IO.File]::Exists($save)){[IO.File]::Replace($save,$fixture,[NullString]::Value)}
@@ -698,9 +796,11 @@ try {
         if(command.type!=="search-attributes")return post.call(this,command,...args);
         Worker.prototype.postMessage=post;
         searchWorker=this;ticket=command.ticket;
+        const {x,y,z}=plantaMinimaStatus.camera;
+        window.searchFocusX=x+31;
         const items=[
-            {id:1,uid:"uno",matching:[["Name","Bomba grande"],["Material","Acero"]]},
-            {id:2,uid:"dos",matching:[["Name","Bomba chica"]]}
+            {id:1,uid:"uno",axis:1,bounds:[x+30,y+12,z+4,x+32,y+14,z+6],matching:[["Name","Bomba grande"],["Material","Acero"]]},
+            {id:2,uid:"dos",axis:1,bounds:[x+85,y+20,z+4,x+91,y+26,z+10],matching:[["Name","Bomba chica"]]}
         ];
         this.dispatchEvent(new MessageEvent("message",{data:{type:"search-results",ticket:command.ticket,batch:items,matches:2,done:true}}));
     };
@@ -712,15 +812,17 @@ try {
     const [large,small]=groups[0].querySelectorAll("button"),material=groups[1].querySelector("button");
     if(large.textContent!=="Bomba grande"||small.textContent!=="Bomba chica"||material.textContent!=="Acero")
         throw Error("El listado perdió el valor del atributo");
-    const camera=JSON.stringify(plantaMinimaStatus.camera), pressed=b=>b.getAttribute("aria-pressed")==="true";
+    const pressed=b=>b.getAttribute("aria-pressed")==="true";
     large.click();
     if(plantaMinimaStatus.selected!==1||!pressed(large)||!pressed(material)||pressed(small)||
-        document.querySelector("#panelSearch").hidden||JSON.stringify(plantaMinimaStatus.camera)!==camera)
-        throw Error("El clic no selecciona el objeto exacto conservando la vista y el listado");
+        document.querySelector("#panelSearch").hidden||Math.abs(plantaMinimaStatus.camera.x-searchFocusX)>1e-8)
+        throw Error("El clic no enfocó el objeto exacto o cerró el listado");
+    const camera=JSON.stringify(plantaMinimaStatus.camera);
     searchWorker.dispatchEvent(new MessageEvent("message",{data:{type:"search-selection",ticket,ids:[1,2]}}));
     if(plantaMinimaStatus.selected!==1)throw Error("Una respuesta tardía reemplazó la selección");
     small.dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true}));
-    if(plantaMinimaStatus.selected!==2||!pressed(large)||!pressed(small))throw Error("Ctrl no agregó el resultado");
+    if(plantaMinimaStatus.selected!==2||!pressed(large)||!pressed(small)||JSON.stringify(plantaMinimaStatus.camera)!==camera)
+        throw Error("Ctrl no agregó el resultado conservando la cámara");
     small.click();
     if(plantaMinimaStatus.selected!==1||pressed(large)||pressed(material)||!pressed(small))throw Error("No se reemplazó la selección");
     small.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));
@@ -746,7 +848,7 @@ try {
     result.click();
     const uid=[...document.querySelectorAll("#attributes tr")].find(row=>row.cells[0]?.textContent==="UID")?.cells[1]?.textContent;
     return uid===searchTestUid&&plantaMinimaStatus.selected===1&&result.getAttribute("aria-pressed")==="true"&&
-        !document.querySelector("#panelSearch").hidden&&JSON.stringify(plantaMinimaStatus.camera)===camera;
+        !document.querySelector("#panelSearch").hidden&&JSON.stringify(plantaMinimaStatus.camera)!==camera;
 })()
 '@
             if(!$actualSelected){throw 'El resultado del catálogo no seleccionó el UID mostrado.'}
@@ -758,7 +860,7 @@ try {
     [...document.querySelectorAll("#reviewBody button")].find(button=>button.textContent==="Guardar").click();
 })()
 '@ | Out-Null
-            'PASS selección del UID exacto devuelto por el catálogo real'
+            'PASS un clic selecciona y enfoca el UID exacto devuelto por el catálogo real'
         }
         if($RequireWalkRifle){
             $shortcut='document.querySelector("#meshView").dispatchEvent(new KeyboardEvent("keydown",{key:"F12",ctrlKey:true,bubbles:true,cancelable:true}));'
@@ -868,7 +970,7 @@ try {
         }
 
         if($OpeningBenchmark){
-            if($ViewerUrl){Wait-Viewer 22 'window.openingSamples?.length===2' | Out-Null}
+            if($ViewerUrl){Wait-Viewer 22 'window.openingSamples?.length===4' | Out-Null}
             $samples=Read-Js 'window.openingSamples??[]'
             [ordered]@{firstMs=$first.firstDrawing.ms;indexMs=$first.index.elapsed;indexCache=$first.index.indexCache;baseMs=$first.scene.base.elapsed;sceneMs=$first.scene.elapsed;
                 parts=$first.scene.parts;curves=$first.scene.proceduralParts;triangles=$first.scene.triangles;phases=$first.index.phases;samples=$samples} | ConvertTo-Json -Depth 5 -Compress
@@ -893,7 +995,7 @@ try {
                 Wait-Viewer 10 "document.querySelector('#searchResults button')?.dataset.uid==='$uid'" | Out-Null
                 $prior=Read-Js 'plantaMinimaStatus.request'
                 $timer=[Diagnostics.Stopwatch]::StartNew()
-                Read-Js '(()=>{const hit=document.querySelector("#searchResults button");hit.click();hit.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));})()' | Out-Null
+                Read-Js 'document.querySelector("#searchResults button").click()' | Out-Null
                 $near=Wait-Viewer 120 "plantaMinimaStatus.request>$prior && plantaMinimaStatus.phase==='done'"
                 [ordered]@{uid=$uid;elapsedMs=$timer.ElapsedMilliseconds;firstDetailMs=$near.scene.firstDetail;focused=$near.scene.focusedParts;
                     focusExpected=$near.scene.focusExpected;focusMs=$near.scene.focusElapsed;

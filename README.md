@@ -41,6 +41,29 @@ La vista 3D selecciona la geometría con la perspectiva real de la cámara. La c
 
 La apertura directa muestra un sector navegable mientras sigue leyendo el índice y después completa la vista general. La rueda y Caminata anticipan la lectura de nodos por delante de la cámara. El trabajo de anticipación cede ante las solicitudes de dibujo de la vista actual. El lector local trabaja sin enumerar todos los archivos de la carpeta de red. Las vistas también pueden compartir una lectura en curso durante un movimiento corto. Al volver a una maqueta, el visor recupera el último encuadre general validado para la vista provisional mientras lee el índice vigente. En **Opciones → General** se puede consultar y borrar la caché de la maqueta cuando termine de leerse, o guardar un diagnóstico de apertura, geometría y atributos. El índice y los nodos leídos se pueden reutilizar desde la caché de disco en `%LOCALAPPDATA%\PlantaMinima\Cache\models\web-v1`, separada por ruta de maqueta. La versión web usa su propio formato dentro de la carpeta de caché de Planta Mínima y vuelve a leer los archivos cuyo tamaño o fecha de modificación cambió.
 
+## Cambios de 0.9.12
+
+- En **Buscar**, un clic selecciona y enfoca el elemento, conservando abierto el listado. **Ctrl + clic** agrega o quita el elemento de la selección y conserva la cámara.
+- **Opciones** agrupa los controles en **Geometría visible**, **Vista**, **Selección**, **Medición** y **General**. **Buscar Actualización** queda al final de **General** y está disponible desde el inicio.
+
+## Cambios de 0.9.11
+
+**Pintar → Estilos de Excel → Aplicar estilos por atributo** abre los libros del visor original. La hoja `Reglas` usa `Color`, `Condition`, `Aspect`, `GroupName`, `Pattern` y `PatternSize`. `Condition` admite coincidencias exactas, comodines con `*` y condiciones unidas por `&`. El visor ignora mayúsculas y minúsculas y aplica la primera coincidencia de cada aspecto. `GroupName` identifica la regla en el libro. Una ruta como `patrones/grava.png` usa el patrón incluido del mismo nombre y el tamaño de mosaico se expresa en metros. El formato `Atributo`, `Valor`, `Color` y `Patrón` sigue disponible.
+
+- **Apertura y caché.** La vista provisional ampliada distribuye sus primeras tandas por aporte en pantalla. El flujo principal conserva el orden que ganó la comparación. El visor reutiliza lotes preparados de detalle y video al coincidir nodo, sello, origen y partes. Las mallas calculan su caja a partir de los límites de origen que ya se verificaron.
+- **Actualización de la maqueta.** Cuando cambia el índice, el visor resuelve por UID la selección, el aislamiento, la visibilidad parcial y los colores de la revisión. Conserva cámara, recorte, mediciones, etiquetas y el estado del filtro.
+- **Dibujo.** Los rangos compatibles se agrupan en GPU cuando el navegador admite dibujo múltiple. En una cámara estable, WebGL puede descartar un lote opaco únicamente si una consulta conservadora confirma que lo tapa otra superficie opaca. Las vistas con transparencias superpuestas usan orden por pieza o hasta doce capas según la cantidad visible. [Dibujo múltiple](https://developer.mozilla.org/en-US/docs/Web/API/WEBGL_multi_draw/multiDrawElementsWEBGL) · [Consultas de oclusión](https://developer.mozilla.org/en-US/docs/Web/API/WebGL2RenderingContext/beginQuery)
+- **Recorridos y avance temporal.** La compatibilidad con Excel XML original conserva estilos por aspecto, opacidad y patrones incluidos. El avance temporal indexa inicios y finales y reutiliza el estado al pasar entre fechas sin cambios. El video puede tomar el índice preparado del visor y comparte la caché de mallas de detalle.
+- **Actualizaciones del visor.** En la distribución ZIP, **Opciones → Buscar Actualización** consulta las publicaciones de GitHub. **Instalar al cerrar** verifica la suma SHA-256 del paquete y aplica la actualización después de cerrar el visor. Si falla la sustitución o la prueba de arranque del lanzador, se restaura la instalación anterior. El flujo de GitHub adjunta el ZIP al publicar una versión estable con una etiqueta `vX.Y.Z` igual a `VERSION`. [API de publicaciones](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+
+### Validación de 0.9.11
+
+El libro original se leyó sin editarlo. Sus 27 reglas y 2 patrones se aplicaron a 613.770 objetos de la maqueta de red. La prueba de Excel XML verificó la ida y vuelta de un patrón por aspecto con escala de 2,5 m y 50 % de opacidad. La sustitución de un índice verificó la conservación de la cámara, la selección y el pintado por UID. La prueba de actualización instaló un paquete en una copia temporal, comprobó el arranque y preservó la configuración local. También indujo un fallo de sustitución y verificó la restauración.
+
+En una prueba A/B consecutiva de apertura en frío por red, la primera geometría pasó de 0,90 a 0,77 s. El índice pasó de 6,37 a 5,65 s y la escena principal, después del índice, de 10,47 a 8,61 s. Ambas versiones entregaron 1.811 piezas y 1.021.978 triángulos. A los 15 s, el visor tenía 1.693 piezas en 0.9.10 y 1.834 en 0.9.11. La latencia de red y la caché de Windows varían entre corridas. El video de dos vistas reales usó el índice en memoria en 0,24 s, preparó sus vistas en 10,64 s y produjo un MP4 legible de 6 fotogramas.
+
+Queda pendiente verificar el intercambio en el ejecutable original y medir el dibujo en una sesión interactiva con GPU física. Las pruebas automáticas ejecutaron WebGL, incluida la invalidación de la oclusión al girar la cámara.
+
 ## Cambios de 0.9.10
 
 - **Apertura.** El lector mantiene una lectura adelantada durante la descompresión del índice de red. La vista provisional amplía su cobertura en cuanto hay más referencias y el diagnóstico separa espera de lectura, descompresión, análisis y armado del índice espacial.

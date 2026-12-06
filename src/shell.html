@@ -73,37 +73,51 @@
         </section>
         <section id="panelOptions" role="tabpanel" aria-labelledby="tabOptions" class="tab-page" hidden>
             <div class="options">
-                <label>Al abrir la maqueta<select id="openView"><option value="home">Vista Inicio</option><option value="last">Última vista</option></select></label>
-                <fieldset id="aspectControls" hidden><legend>Geometría visible</legend><div id="aspects"></div></fieldset>
-                <label class="inline"><input id="transparency" type="checkbox"> Mostrar transparencias</label>
-                <label>Brújula<select id="compass"><option value="cube">Cubo</option><option value="needle">Aguja</option><option value="ring">Anillo</option><option value="arrow">Flecha</option></select></label>
-                <label>Fondo<select id="background"><option value="original">Original</option><option value="dark">Oscuro</option><option value="light">Claro</option><option value="sky">Cielo</option><option value="clouds">Cielo nuboso</option></select></label>
-                <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
-                <label class="inline" id="groundColorRow">Color de suelo<input id="groundColor" type="color"></label>
-                <label>Seleccionado<select id="selectionMode"><option value="box">Recuadro rojo</option><option value="red">Por colores · Rojo</option><option value="yellow">Por colores · Amarillo</option><option value="fuchsia">Por colores · Fucsia</option></select></label>
-                <label class="inline"><input type="checkbox" id="selectByPart"> Seleccionar por parte</label>
-                <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
-                <label>Sensibilidad de rueda<select id="wheelGain"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
-                <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
-                <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
-                <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20"></label>
-                <label>Perspectiva<select id="fov"><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option><option value="75">75°</option></select></label>
-                <fieldset class="measurement-settings">
+                <fieldset class="option-frame" id="aspectControls" hidden><legend>Geometría visible</legend><div id="aspects"></div></fieldset>
+                <fieldset class="option-frame">
+                    <legend>Vista</legend>
+                    <label>Al abrir la maqueta<select id="openView"><option value="home">Vista Inicio</option><option value="last">Última vista</option></select></label>
+                    <label class="inline"><input id="transparency" type="checkbox"> Mostrar transparencias</label>
+                    <label class="inline"><input type="checkbox" id="contours"> Contorno</label>
+                    <label>Brújula<select id="compass"><option value="cube">Cubo</option><option value="needle">Aguja</option><option value="ring">Anillo</option><option value="arrow">Flecha</option></select></label>
+                    <label>Fondo<select id="background"><option value="original">Original</option><option value="dark">Oscuro</option><option value="light">Claro</option><option value="sky">Cielo</option><option value="clouds">Cielo nuboso</option></select></label>
+                    <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
+                    <label class="inline" id="groundColorRow">Color de suelo<input id="groundColor" type="color"></label>
+                    <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
+                    <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
+                    <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
+                    <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20"></label>
+                    <label>Perspectiva<select id="fov"><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option><option value="75">75°</option></select></label>
+                </fieldset>
+                <fieldset class="option-frame">
+                    <legend>Selección</legend>
+                    <label>Seleccionado<select id="selectionMode"><option value="box">Recuadro rojo</option><option value="red">Por colores · Rojo</option><option value="yellow">Por colores · Amarillo</option><option value="fuchsia">Por colores · Fucsia</option></select></label>
+                    <label class="inline"><input type="checkbox" id="selectByPart"> Seleccionar por parte</label>
+                    <label>Sensibilidad de rueda<select id="wheelGain"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="1">1×</option><option value="1.5">1,5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
+                </fieldset>
+                <fieldset class="option-frame">
                     <legend>Medición</legend>
                     <label>Unidad<select id="measureUnit"><option value="m">Metros</option><option value="mm">Milímetros</option><option value="in">Pulgadas</option><option value="ft">Pies</option></select></label>
                     <label>Decimales<select id="measurePrecision"><option value="2">2</option><option value="3">3</option><option value="6">6</option></select></label>
                 </fieldset>
-                <label class="inline"><input type="checkbox" id="contours"> Contorno</label>
+                <fieldset class="option-frame">
+                    <legend>General</legend>
+                    <div class="option-actions">
+                        <button type="button" id="linkConfig">Abrir Configuración</button>
+                        <button type="button" id="saveConfig">Guardar copia…</button>
+                    </div>
+                    <p id="configStatus" class="hint" role="status"></p>
+                    <div class="option-actions" id="modelMaintenance" hidden>
+                        <button type="button" id="cacheStatus">Consultar caché</button>
+                        <button type="button" id="clearModelCache">Borrar caché de esta maqueta</button>
+                        <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
+                        <p id="modelMaintenanceStatus" class="hint" role="status"></p>
+                    </div>
+                    <button type="button" id="prepareUpdate" hidden>Instalar al cerrar</button>
+                    <button type="button" id="checkUpdate">Buscar Actualización</button>
+                    <p id="updateStatus" class="hint" role="status"></p>
+                </fieldset>
             </div>
-            <div class="dialog-actions config-actions"><button type="button" id="linkConfig">Abrir Configuración</button><button type="button" id="saveConfig">Guardar copia…</button></div>
-            <p id="configStatus" class="hint" role="status"></p>
-            <fieldset class="config-actions" id="modelMaintenance" hidden>
-                <legend>General</legend>
-                <button type="button" id="cacheStatus">Consultar caché</button>
-                <button type="button" id="clearModelCache">Borrar caché de esta maqueta</button>
-                <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
-                <p id="modelMaintenanceStatus" class="hint" role="status"></p>
-            </fieldset>
         </section>
     </aside>
     <div id="toolPopup" class="tool-popup" hidden></div>

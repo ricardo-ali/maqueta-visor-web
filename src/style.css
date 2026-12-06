@@ -119,8 +119,14 @@ dialog::backdrop { background: #15213945; }
 .options, .route-form { display: grid; gap: 10px; }
 .options label, .route-form label { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
 .options .inline:has(input[type="checkbox"]) { justify-content: flex-start; }
-.measurement-settings { display:grid; gap:6px; min-width:0; margin:0; border:1px solid var(--line); border-radius:5px; }
-.measurement-settings legend { font-weight:600; }
+.option-frame { display:grid; gap:6px; min-width:0; margin:0; border:1px solid var(--line); border-radius:5px; }
+.option-frame legend { padding-inline:4px; font-weight:600; }
+.option-frame :is(select,input[type="number"]) { min-width:0; max-width:60%; }
+.option-frame input[type="number"] { width:4.5rem; }
+.option-frame .hint { margin:0; }
+.option-frame .hint:empty { display:none; }
+.option-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.option-actions .hint { flex-basis:100%; }
 input:not([type="checkbox"]), select { border: 1px solid var(--line); border-radius: 5px; background: #fff; padding: 5px 7px; }
 input[type="color"] { width: 44px; height: 30px; }
 .route-form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }

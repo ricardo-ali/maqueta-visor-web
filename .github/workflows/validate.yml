@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -13,6 +15,8 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 15
+    outputs:
+      package: ${{ steps.package.outputs.name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,7 +39,7 @@ jobs:
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           $vars = @( 'PlantaMinima.html', 'Abrir-PlantaMinima.ps1', 'Abrir-PlantaMinima.cmd',
-            'Abrir-PlantaMinima.vbs', 'configuracion.json', 'LICENSE', 'LICENSE-LUCIDE',
+            'Abrir-PlantaMinima.vbs', 'Actualizar-PlantaMinima.ps1', 'configuracion.json', 'LICENSE', 'LICENSE-LUCIDE',
             'README.md', 'VERSION', 'patrones' )
           $zip = "PlantaMinima-Web-$version.zip"
           Compress-Archive -Path $vars -DestinationPath $zip
@@ -46,3 +50,22 @@ jobs:
           name: ${{ steps.package.outputs.name }}
           path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
+  publish-release:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.windows.outputs.package }}
+          path: package
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          PACKAGE: ${{ needs.windows.outputs.package }}
+        run: |
+          test "$PACKAGE" = "PlantaMinima-Web-${TAG#v}"
+          gh release upload "$TAG" "package/$PACKAGE.zip" --repo "$GITHUB_REPOSITORY"

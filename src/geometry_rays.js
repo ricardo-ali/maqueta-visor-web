@@ -128,7 +128,8 @@ function createGeometryRays() {
             if(batch.bounds && entryDistance(batch.bounds,0,start,ray.direction,inverse)>=maximum)continue;
             const addPart=i=>{
                 const end = batch.partEnds[i];
-                if (opaqueOnly && end > batch.opaque || batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6))return;
+                if (opaqueOnly && end > batch.opaque || batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6)||
+                    (opaqueOnly||raster?.showTransparency===false)&&batch.styledTranslucent?.has(i))return;
                 const entry = entryDistance(batch.partBounds, i * 6, start, ray.direction, inverse);
                 if (entry < maximum) candidates.push({ batch, first:i?batch.partEnds[i-1]:0, end, entry, part: i });
             };

@@ -68,6 +68,47 @@ function reviewDateText(time,monthOnly=false){
 function timelineColor(task,time){
     return time<task.start?timelineColors.future:time<task.end?timelineColors.active:timelineColors.finished;
 }
+function createTimelineEvents(tasks){
+    const dates=new Map();
+    for(const [id,{start,end}] of tasks){
+        for(const date of start===end?[start]:[start,end]){
+            if(!dates.has(date))dates.set(date,[]);
+            dates.get(date).push(id);
+        }
+    }
+    const keys=[...dates.keys()].sort((a,b)=>a-b), none=new Map();
+    const epoch=date=>{
+        let lo=0,hi=keys.length;
+        while(lo<hi){
+            const mid=(lo+hi)>>>1;
+            if(keys[mid]<=date)lo=mid+1;
+            else hi=mid;
+        }
+        return lo;
+    };
+    return {epoch,between(from,to){
+        const first=epoch(Math.min(from,to)), last=epoch(Math.max(from,to));
+        if(first===last)return none;
+        const changed=new Map();
+        for(let i=first;i<last;i++)for(const id of dates.get(keys[i]))changed.set(id,tasks.get(id));
+        return changed;
+    }};
+}
+
+function timelinePass(tasks,options,events,previous,date,smooth){
+    const baseline=timelineSnapshot(tasks,options,date), changed=smooth?events.between(previous,date):new Map();
+    const order=changed.size?timelineOrder(changed,previous,date,options.geometry,options.eye):null;
+    return {animated:!!order?.size,at(mix){
+        if(!order?.size||mix>=1)return baseline;
+        const patch=timelineSnapshot(changed,{...options,undated:null},date,previous,mix,order);
+        const colors=new Map(baseline.colors), hidden=new Set(baseline.hidden);
+        for(const id of changed.keys()){
+            if(patch.hidden.has(id)){hidden.add(id);colors.delete(id);}
+            else {hidden.delete(id);colors.set(id,patch.colors.get(id));}
+        }
+        return {colors,hidden};
+    }};
+}
 function dateValue(source) {
     const value=String(source??"").trim();
     if(/^\d{4,6}(?:\.\d+)?$/.test(value))return (Math.floor(Number(value))-25569)*reviewDay;
@@ -150,9 +191,7 @@ function createReviewTools(host) {
     const get = id => document.getElementById(id);
     const dialog=get("reviewDialog"), body=get("reviewBody"), note=get("reviewStatus"), overlay=get("reviewOverlay");
     const colorValue = (value, pattern=0) => [...[1,3,5].map(i=>Number.parseInt(value.slice(i,i+2),16)/255),pattern];
-    const patterns = new Map([["grava",["#a6947e",1]],["piedra-partida",["#8b877d",2]],["asfalto",["#45484b",3]],
-        ["arena",["#c6ad79",4]],["pasto",["#718345",5]],["bosque",["#4b603b",6]],
-        ["hormigon",["#a8a5a0",7]],["desierto-patagonia",["#b49675",8]]]);
+    const patterns = stylePatterns;
     const norm = v => String(v??"").trim().toLowerCase();
     const plain = v => norm(v).normalize("NFD").replace(/[\u0300-\u036f]/g,"");
     let neutralCustom=false, tourWindows=null, dragFace, profile=null, persistQueue=Promise.resolve(), profileRevision=0;
@@ -313,19 +352,20 @@ function createReviewTools(host) {
         body.append(button("Atributos personalizados",nativeStyles));
         const file=field("Estilos de Excel","file",""); file.accept=".xlsx,.xml,.csv,.tsv";
         body.append(button("Aplicar estilos por atributo",async()=>{
-            if(!file.files[0]) throw new Error("Elegí la tabla con Atributo, Valor, Color y Patrón.");
-            const table=await workbookRows(file.files[0]);
-            const names=table.shift()?.map(plain)??[];
-            const attribute=names.indexOf("atributo"), sought=names.indexOf("valor"), rgb=names.indexOf("color"), material=names.indexOf("patron");
-            if(attribute<0 || sought<0) throw new Error("La tabla debe incluir Atributo y Valor.");
-            const rules=table.filter(row=>row[attribute] && row[sought]!=null).map(row=>{
-                const preset=patterns.get(plain(row[material]).replaceAll(" ","-"));
-                const color=String(row[rgb]??"").trim();
-                return {field:row[attribute],value:row[sought],style:colorValue(/^#?[\da-f]{6}$/i.test(color) ? "#"+color.replace(/^#/,"") : preset?.[0]??"#8fa1ac",preset?.[1]??0)};
-            });
-            if(!rules.length) throw new Error("La tabla no contiene reglas aplicables.");
-            const result=await host.query({rules},message);
-            styling=new Map(result.matches.map(([id,rule])=>[id,rules[rule].style])); neutralCustom=false;styles();
+            if(!file.files[0]) throw new Error("Elegí el archivo de estilos de Excel.");
+            const {rules,first}=await readSpreadsheetStyles(file.files[0]);
+            const result=await host.query({styleRules:rules.map(({style,...rule})=>({...rule,aspect:styleText(rule.aspect)})),first},message);
+            const variants=new Map(), next=new Map();
+            for(const [id,indexes] of result.matches){
+                const key=indexes.join(",");
+                let material=variants.get(key);
+                if(!material){
+                    material=aspectStyleRows(indexes.map(index=>[styleText(rules[index].aspect),rules[index].style]));
+                    variants.set(key,material);
+                }
+                next.set(id,material);
+            }
+            styling=next;neutralCustom=false;styles();
             message(`${styling.size} objetos con estilo${result.errors?` · ${result.errors} errores de lectura`:""}`);
         }),button("Apagar estilos",()=>{styling=new Map();neutralCustom=false;styles();}));
     }
@@ -360,31 +400,37 @@ function createReviewTools(host) {
         const selection=await host.identity(view.selection,false);
         const selectionParts=(view.selectionParts??[]).map(([id,parts])=>[selection[view.selection.indexOf(id)],parts]).filter(([uid])=>uid);
         const hidden=await host.identity(view.hidden,false), isolated=view.isolated?await host.identity(view.isolated,false):null;
-        return {...view,name,hold,transition,selection,selectionParts,hidden,isolated,clip:clip?.slice()??null,selectionBounds:selectionBox?.slice()??null,
+        let partVisibility=null;
+        if(view.partVisibility){
+            const {defaultVisible,exceptions}=view.partVisibility, ids=await host.identity(exceptions.map(([id])=>id),false);
+            partVisibility={defaultVisible,exceptions:exceptions.flatMap(([,parts],i)=>ids[i]?[[ids[i],parts]]:[])};
+        }
+        return {...view,name,hold,transition,selection,selectionParts,hidden,isolated,partVisibility,clip:clip?.slice()??null,selectionBounds:selectionBox?.slice()??null,
             paints:await stableStyles(paints),styling:await stableStyles(styling),neutralCustom, labels:structuredClone(data.labels), labelFormat:{...data.format}, measures:structuredClone(measures)};
     }
-    async function prepare(view) {
-        const resolve=async ids=>(await host.identity(ids,true)).filter(id=>id!=null);
+    async function prepare(view,identity=host.identity) {
+        const resolve=async ids=>(await identity(ids,true)).filter(id=>id!=null);
         const map=async pairs=>{
-            const ids=await host.identity(pairs.map(([uid])=>uid),true);
+            const ids=await identity(pairs.map(([uid])=>uid),true);
             return new Map(pairs.flatMap(([,color],i)=>ids[i]==null?[]:[[ids[i],color]]));
         };
         const [paints,styling,selection,hidden,isolated]=await Promise.all([
             map(view.paints??[]),map(view.styling??[]),resolve(view.selection??[]),resolve(view.hidden??[]),view.isolated?resolve(view.isolated):null
         ]);
         const partsMap=async entries=>{
-            const rows=entries??[], ids=await host.identity(rows.map(([uid])=>uid),true);
+            const rows=entries??[], ids=await identity(rows.map(([uid])=>uid),true);
             return new Map(rows.flatMap(([,parts],i)=>ids[i]==null?[]:[[ids[i],new Set(parts)]]));
         };
         const parts=await partsMap(view.selectionParts), partVisibility=view.partVisibility?
             {defaultVisible:view.partVisibility.defaultVisible,exceptions:await partsMap(view.partVisibility.exceptions)}:null;
         return {...view,paints,styling,selection,parts,partVisibility,hidden,isolated};
     }
-    function showPrepared(view) {
+    function adopt(view) {
         paints=view.paints;styling=view.styling;neutralCustom=!!view.neutralCustom;
         clip=view.clip;data.labels=structuredClone(view.labels??[]);data.format={...data.format,...view.labelFormat};measures=structuredClone(view.measures??[]);
-        host.clip(clip,false);styles();host.restore(view);
+        host.clip(clip,false);styles();
     }
+    function showPrepared(view) {adopt(view);host.restore(view);}
     async function restore(view) { showPrepared(await prepare(view)); }
     function saveView() {
         screen("Guardar vista");
@@ -437,7 +483,7 @@ function createReviewTools(host) {
         }),button("Exportar para Planta Mínima original",async()=>{
             const tour=data.tours.find(item=>item.name===select.value), list=tour?.views??data.views;
             if(!list.length)throw new Error("Agregá al menos una vista antes de exportar.");
-            await exportNativeReviewTour(tour?.name??"Recorrido",list,host.nativeParts,host.aspectNames(),key);
+            await exportNativeReviewTour(tour?.name??"Recorrido",list,host.nativeParts,host.aspectNames(),key,host.aspectEntries());
         }));
         const title=field("Nombre","text","");title.maxLength=100;
         body.append(button("Guardar vistas como recorrido",()=>{
@@ -584,13 +630,15 @@ function createReviewTools(host) {
             state();
             const flags={...timelineOptions,undated:undated.checked?timelineOptions.undatedIds():null,eye:host.eye()};
             const at=+slider.value, previous=temporalDate??at, begin=performance.now();
-            const order=animate&&smooth.checked&&previous!==at?timelineOrder(timelineOptions.tasks,previous,at,flags.geometry,flags.eye):null;
             date.textContent=reviewDateText(at);temporalDate=at;
+            if(animate&&timelineOptions.rendered&&timelineOptions.events.epoch(at)===timelineOptions.events.epoch(previous))return;
+            const pass=timelinePass(timelineOptions.tasks,flags,timelineOptions.events,previous,at,animate&&smooth.checked);
+            timelineOptions.rendered=true;
             cancelAnimationFrame(timelineFrame);timelineFrame=0;
             const render=now=>{
                 if(!timelineOptions)return;
-                const mix=order?.size?Math.min(1,(now-begin)/(timelineFadeSeconds*1000)):1;
-                const snapshot=timelineSnapshot(timelineOptions.tasks,flags,at,previous,mix,order);
+                const mix=pass.animated?Math.min(1,(now-begin)/(timelineFadeSeconds*1000)):1;
+                const snapshot=pass.at(mix);
                 temporal=snapshot.colors;timelineHide=snapshot.hidden;styles();
                 if(mix<1)timelineFrame=requestAnimationFrame(render);
             };
@@ -620,7 +668,7 @@ function createReviewTools(host) {
                 let start=Infinity,end=-Infinity;
                 for(const rule of rules){start=Math.min(start,rule.start);end=Math.max(end,rule.end);}
                 let missing;
-                timelineOptions={tasks,start,end,geometry,undatedIds(){
+                timelineOptions={tasks,start,end,geometry,events:createTimelineEvents(tasks),undatedIds(){
                     if(missing)return missing;
                     missing=new Set();const objects=host.objectCount();
                     for(let i=0;i<objects;i++)if(!tasks.has(i))missing.add(i);
@@ -771,7 +819,7 @@ function createReviewTools(host) {
         if(!dialog.open && get("reviewTitle").textContent==="Avance temporal")clearTimeline();
     });
     initialize(null);
-    return {initialize,mode:()=>mode,consume,points,overlays,clip:()=>clip,
+    return {initialize,capture,prepare,adopt,mode:()=>mode,consume,points,overlays,clip:()=>clip,
         setSelectionBox: value=>{selectionBox=value;lineCache=null;}, cancel:()=>{mode=measureStart=null;host.target(false);changed();},
         clipUI:cutting,measure:measurement,paint:painting,labelAdd:()=>arm("label"),labelList:labels,labelStyle,saveView,views,tours,play,video,stop,
         timeline,timelineVideo,quantities,neutral:()=>neutralCustom,format:()=>data.format, status:()=>({clip,measures:measures.length,labels:data.labels.length,views:workingViews().length,tours:data.tours.length,activeTour:data.activeTour,playing:!!transition,
@@ -780,12 +828,24 @@ function createReviewTools(host) {
 
 function reviewStyleTransition(from,to){
     const changed=[],styles=new Map(from),hidden=new Set();
+    function fade(a,b){
+        const next=[...(a??b)];
+        next[4]=1;next[5]=a?1:0;changed.push({a,b,next});
+        return next;
+    }
     for(const id of new Set([...from.keys(),...to.keys()])){
         const a=from.get(id),b=to.get(id);
         if(a&&b&&a.every((value,i)=>value===b[i]))continue;
-        const next=[...(a??b)];
-        next[4]=1;next[5]=a?1:0;styles.set(id,next);
-        changed.push({a,b,next});
+        if(a?.[9]||b?.[9]){
+            const aspects=new Set([...(a?.[9]??[[""]]).map(row=>row[0]),...(b?.[9]??[[""]]).map(row=>row[0])]);
+            const materials=[];
+            for(const aspect of aspects){
+                const before=materialForAspect(a,aspect,aspect), after=materialForAspect(b,aspect,aspect);
+                if(before||after)materials.push([aspect,fade(before,after)]);
+            }
+            materials.sort((a,b)=>Number(a[0]==="")-Number(b[0]===""));
+            styles.set(id,aspectStyleRows(materials));
+        }else styles.set(id,fade(a,b));
     }
     if(!changed.length)return null;
     return {hidden,at(t){
@@ -794,6 +854,7 @@ function reviewStyleTransition(from,to){
             if(a&&b){
                 for(let i=0;i<3;i++)next[i]=a[i]+(b[i]-a[i])*x;
                 next[3]=x<.5?a[3]:b[3];
+                next[8]=x<.5?a[8]:b[8];
                 next[4]=(a[4]??1)+((b[4]??1)-(a[4]??1))*x;
             }else next[5]=a?1-x:x;
         }

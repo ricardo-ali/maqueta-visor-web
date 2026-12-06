@@ -157,6 +157,43 @@ function createMeshReader(model, planner, rays) {
         return [...refinementGroups(detailCandidates(projection,objectId,visibleAspects), () => true, triangles, 256, 48).values()];
     }
 
+    function openingGroups(groups,camera,axis){
+        const frustum=camera.frustum;
+        if(!frustum||frustum.parallel||groups.length<6)return groups;
+        const scores=groups.map(group=>{
+            const cells=new Float32Array(24), seen=new Set();
+            for(const part of group.parts.values()){
+                if(seen.has(part.objectId))continue;
+                seen.add(part.objectId);
+                const b=part.bounds, z=3-axis;
+                const x=(b[0]+b[3])*.5-frustum.origin[0], y=(b[axis]+b[axis+3])*.5-frustum.origin[1],
+                    height=(b[z]+b[z+3])*.5-frustum.origin[2];
+                const dot=([a,b,c])=>a*x+b*y+c*height;
+                const depth=dot(frustum.forward);
+                if(depth<=0)continue;
+                const across=dot(frustum.right)/(depth*frustum.horizontal), above=dot(frustum.up)/(depth*frustum.vertical);
+                const column=Math.max(0,Math.min(5,Math.floor((across+1)*3)));
+                const row=Math.max(0,Math.min(3,Math.floor((above+1)*2)));
+                const area=Math.log1p((b[3]-b[0]+b[axis+3]-b[axis]+b[z+3]-b[z])*frustum.focal/depth);
+                cells[row*6+column]=Math.max(cells[row*6+column],area);
+            }
+            return {group,cells};
+        });
+        const covered=new Float32Array(24), chosen=[];
+        for(let i=0;i<Math.min(14,groups.length);i++){
+            let best=-1, choice=0;
+            for(const [index,{cells}] of scores.entries()){
+                let score=0;
+                for(let cell=0;cell<cells.length;cell++)score+=Math.max(0,cells[cell]-covered[cell]);
+                if(score>best){best=score;choice=index;}
+            }
+            const [entry]=scores.splice(i===0?0:choice,1);
+            chosen.push(entry.group);
+            for(let cell=0;cell<covered.length;cell++)covered[cell]=Math.max(covered[cell],entry.cells[cell]);
+        }
+        return chosen.concat(scores.map(entry=>entry.group));
+    }
+
     function neighborhoodGroups(projection, neighbors, availableMemory, visibleAspects) {
         const candidates = neighbors.flatMap(id=>detailCandidates(projection,id,visibleAspects,(fine,base)=>fine<=Math.max(8192,base*6)&&fine<=75_000));
         const triangles = Math.min(600_000, Math.max(90_000, availableMemory * 78_000));
@@ -340,7 +377,13 @@ function createMeshReader(model, planner, rays) {
                 indices[ix++] = index + base;
             }
             if (color >>> 24 === 255) opaque = ix;
-            rays.collectBounds(vertices, partBounds, partIndex * 6, base * 3, pos);
+            const [loX,,,hiX]=mesh.bounds, at=partIndex*6;
+            partBounds[at]=loX-scene.origin[0];
+            partBounds[at+1]=mesh.bounds[planar]-scene.origin[1];
+            partBounds[at+2]=mesh.bounds[3-planar]-scene.origin[2];
+            partBounds[at+3]=hiX-scene.origin[0];
+            partBounds[at+4]=mesh.bounds[planar+3]-scene.origin[1];
+            partBounds[at+5]=mesh.bounds[6-planar]-scene.origin[2];
             objectIds[partIndex] = objectId ?? 0xffffffff;
             partIds[partIndex] = partId ?? 0xffffffff;
             aspects[partIndex] = aspect ?? 0;
@@ -349,7 +392,7 @@ function createMeshReader(model, planner, rays) {
         return { vertices, colors, indices, opaque, partBounds, partEnds, objectIds, partIds, aspects, parts: entries.length, omitted };
     }
 
-    return { plan, closeGroups, neighborhoodGroups, refinementGroups, backgroundGroups, decodeNode, readNode, pack, key };
+    return { plan, openingGroups, closeGroups, neighborhoodGroups, refinementGroups, backgroundGroups, decodeNode, readNode, pack, key };
 }
 
 if (typeof module === "object" && module.exports) module.exports = createMeshReader;

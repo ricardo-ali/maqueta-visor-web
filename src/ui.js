@@ -2,7 +2,7 @@
     const $ = id => document.getElementById(id);
     const canvas = $("map"), canvas3d = $("meshView"), context = canvas.getContext("2d", { alpha: false });
     const planner = createLoadingSimulation();
-    const workerSource = [createModelCore, createLoadingSimulation, createCatalogCache, createGeometryRays, createMeshReader, createProceduralReader,createAttributeReader,createFilterEngine,createSearchPreview]
+    const workerSource = [createModelCore, createLoadingSimulation, createCatalogCache, createGeometryRays, createMeshReader, createProceduralReader,createPreparedMeshCache,createAttributeReader,createFilterEngine,compileSpreadsheetStyles,createSearchPreview]
         .map(factory => factory.toString()).concat(`(${runViewerWorker.toString()})();`).join("\n");
     const viewport = { width: 1, height: 1, ratio: 1 };
     const modelFile = /^(?:(?:lod(?:[0-9]|[12][0-9]|3[01])nodes|proceduralnodes)\/[0-9]{1,10}\.bytes|attributeLookupGroups\/(?:AttributeLookupMapping|[0-9]{1,5})\.bytes|attributeStringStore\/attributeStringStore\.bytes|attributes\.xlsx|attributedata\.xlsx)$/i;
@@ -15,7 +15,7 @@
     const attributeRows=new WeakMap();
     let attributeSelectionMs=null,indexedAttributeGroups=0,menuRow=null, customLoad, customReady=false, shownAttributes;
     let aspectNames=new Map(), disabledAspects=null, selectedParts=null, selectedPartBounds=null;
-    let selectedIds = new Set(), hiddenIds = new Set(), isolatedIds = null, emphasis = false;
+    let selectedIds = new Set(), hiddenIds = new Set(), isolatedIds = null, emphasis = false, partVisibilitySettings=null;
     let preview3d = false, zoomMode = false, walking = false, walkReady = false, lastPrefetch = 0, animation = 0;
     const filterDialog = createFilterDialog(filterEngine, filter => beginSearch(filter, true));
     const arrowKeys=new Set(["arrowleft","arrowright","arrowup","arrowdown"]), walkKeys=new Set(["a","d","w","s"]);
@@ -31,7 +31,7 @@
     const review = createReviewTools({
         target:setTargeting, redraw, clip:applyClip, bounds:reviewBounds, selected:()=>[...selectedIds], appearance:applyReviewAppearance,
         settings:()=>preferences.current,eye:()=>{const direction=cameraAxes(angles).eye;return viewTarget(camera).map((v,i)=>v+direction[i]*distanceFor(camera));},attributeFields:quantityFields,objectCount:()=>index?.objects??0,
-        identity:reviewIdentity,nativeParts:uids=>requestReview("review-native-parts",{uids}),aspectNames:()=>[...new Set(aspectNames.values())], query:reviewQuery, cancelQuery:cancelReviewQuery, capture:reviewCapture, restore:reviewRestore, preview:reviewPreview,
+        identity:reviewIdentity,nativeParts:uids=>requestReview("review-native-parts",{uids}),aspectNames:()=>[...new Set(aspectNames.values())],aspectEntries:()=>aspectNames,query:reviewQuery, cancelQuery:cancelReviewQuery, capture:reviewCapture, restore:reviewRestore, preview:reviewPreview,
         timelineGeometry:async ids=>new Map(await requestReview("review-spatial",{ids})),
         profile:reviewProfile, notify:showError, customFile:reviewCustomFile, video:(...args)=>exportReviewVideo(...args)
     });
@@ -245,6 +245,22 @@
             });
             if(origin!==source||(await poll()).stamp!==update.stamp)return;
             if(origin!==source||reviewBusy())return;
+            let restored;
+            if(state==="ready"&&camera){
+                const snapshot=await review.capture("",0,0);
+                const resolve=values=>!values.length?Promise.resolve([]):new Promise((resolve,reject)=>{
+                    const ticket=++reviewSerial;
+                    const timer=setTimeout(()=>{next.removeEventListener("message",done);reject(new Error("No se resolvieron las vistas en la revisión nueva."));},8000);
+                    function done({data}){
+                        if(data.type!=="review-identity"||data.ticket!==ticket)return;
+                        next.removeEventListener("message",done);clearTimeout(timer);resolve(data.values);
+                    }
+                    next.addEventListener("message",done);
+                    next.postMessage({type:"review-identity",ticket,values,resolve:true});
+                });
+                restored=await review.prepare(snapshot,resolve);
+            }
+            if(origin!==source||reviewBusy())return;
             worker.terminate();worker=next;refreshWorker=null;
             discardSceneMessages();request++;
             connectWorker(next);
@@ -252,11 +268,16 @@
             for(const {reject} of reviewRequests.values())reject(new Error("La revisión de la maqueta cambió."));
             reviewRequests.clear();
             customLoad?.abort();customLoad=null;customReady=false;
-            hiddenIds=new Set();isolatedIds=null;appearanceHidden=new Set();
-            review.initialize(remote.base.split("/").at(-2));
             renderer?.invalidateModel();scenePlan=displayedPlan=null;
-            renderer?.partVisibility(null);renderer?.visibility(hiddenIds,null);
-            setFilterActive(false);resetSearch();
+            resetSearch();
+            if(restored){
+                review.adopt(restored);
+                restoreReviewState(restored);
+            }else{
+                hiddenIds=new Set();isolatedIds=partVisibilitySettings=null;appearanceHidden=new Set();
+                review.initialize(remote.base.split("/").at(-2));
+                renderer?.partVisibility(null);renderer?.visibility(hiddenIds,null);setFilterActive(false);
+            }
             receive({...message,updated:true});
         } catch { /* A changing source is retried while the published revision remains navigable. */ }
         finally {
@@ -272,7 +293,7 @@
         discardSceneMessages();
         clearTimeout(refreshTimer);refreshWorker?.terminate();refreshWorker=null;refreshReject?.();refreshReject=null;
         refreshingModel=false;modelStamp=null;
-        previewCoveragePending=false;
+        previewCoveragePending=false;partVisibilitySettings=null;
         clearTimeout(cameraSaveTimer);saveLastCamera();restoredCamera=null;
         clearTimeout(viewTimer);
         viewTimer = null;
@@ -395,7 +416,7 @@
             previewCoveragePending=false;
             $("findObject").disabled = $("searchUid").disabled = false;
             frame = message.frame;
-            aspectNames=new Map(message.aspects);updateAspects(preferences.current,true);
+            aspectNames=new Map(message.aspects);renderer?.aspectNames(aspectNames);updateAspects(preferences.current,true);
             modelReach = Math.hypot(frame[2] - frame[0], frame[3] - frame[1]) * 3;
             groundLevel = message.ground;
             if(source?.remote&&message.geometryParts){
@@ -407,7 +428,7 @@
             if (!canKeep) fit(false);
             $("loadBox").hidden = true;
             if (message.geometryParts){
-                enter3d(!canKeep);
+                enter3d(!canKeep,!!message.updated);
                 if(!canKeep&&restoredCamera&&preferences.current.openView==="last")reviewPreview(restoredCamera,true);
             }
             else { meshMode = false; canvas3d.hidden = true; canvas.hidden = false; queueView(); }
@@ -624,6 +645,7 @@
             }
         }, () => { if (state !== "ready" && !drawData) showStartupLogo(); });
         renderer.selectionStyle(preferences.current.selectionMode);
+        renderer.aspectNames(aspectNames);
         renderer.aspects(disabledAspects);
     }
 
@@ -669,7 +691,7 @@
         canvas3d.hidden = true;
     }
 
-    function enter3d(resetFrame = false) {
+    function enter3d(resetFrame = false, preserveSelection=false) {
         if (!index?.geometryParts && !preview3d) return;
         try { ensureRenderer(); }
         catch (error) { showError(error.message); queueView(); return; }
@@ -678,7 +700,7 @@
         canvas3d.hidden = false;
         if (resetFrame) fit(true);
         else overviewDistance = distanceFor(overviewCamera(true));
-        clearSelection();
+        if(!preserveSelection)clearSelection();
         queueView(0);
     }
 
@@ -1746,22 +1768,30 @@
         return Number.isFinite(renderer.hit(ray,true,undefined,Math.max(.001,length-.045)))?null:projected;
     }
     function reviewCapture(){
+        const partVisibility=partVisibilitySettings?{defaultVisible:partVisibilitySettings.defaultVisible,
+            exceptions:[...partVisibilitySettings.exceptions].map(([id,parts])=>[id,[...parts]])}:null;
         return {camera:{...camera},angles:{...angles},appearance:{...preferences.current,routes:undefined,navigation:undefined,searchFields:undefined,controlsVisible:undefined,controlTab:undefined},
-            selection:[...selectedIds],selectionParts:selectedParts?[...selectedParts].map(([id,parts])=>[id,[...parts]]):[],filter:activeFilter,hidden:[...hiddenIds],isolated:isolatedIds?[...isolatedIds]:null,emphasis,filterActive,groundLevel,modelReach,elevationRange:elevationRange(projectExtent,groundLevel)};
+            selection:[...selectedIds],selectionParts:selectedParts?[...selectedParts].map(([id,parts])=>[id,[...parts]]):[],filter:activeFilter,hidden:[...hiddenIds],isolated:isolatedIds?[...isolatedIds]:null,partVisibility,emphasis,filterActive,groundLevel,modelReach,elevationRange:elevationRange(projectExtent,groundLevel)};
     }
     function reviewPreview(view,final=false){
         camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true);angles={...view.angles};moved=true;
         navigationAnchor=wheelTarget=focused=null;
         queueView(final?0:125);
     }
-    function reviewRestore(view){
+    function restoreReviewState(view){
         hiddenIds=new Set(view.hidden);isolatedIds=view.isolated?new Set(view.isolated):null;
-        renderer?.partVisibility(view.partVisibility);updateVisibility();setSelection(view.selection,false,null,undefined,view.parts,view.selectionBounds);setEmphasis(!!view.emphasis);setFilterActive(!!view.filterActive);activeFilter=view.filter??null;
+        partVisibilitySettings=view.partVisibility;renderer?.partVisibility(partVisibilitySettings);updateVisibility();setSelection(view.selection,false,null,undefined,view.parts,view.selectionBounds);setEmphasis(!!view.emphasis);setFilterActive(!!view.filterActive);activeFilter=view.filter??null;
+    }
+    function reviewRestore(view){
+        restoreReviewState(view);
         if(view.appearance) preferences.save(Object.fromEntries(Object.entries(view.appearance).filter(([,value])=>value!==undefined)));
         reviewPreview(view,true);
     }
-    function exportReviewVideo(views,options,signal,progress){
-        return recordReviewVideo({views,options,signal,progress,file:activeModelFile,source,workerSource});
+    async function exportReviewVideo(views,options,signal,progress){
+        const file=activeModelFile, original=source;
+        const catalogSnapshot=navigator.deviceMemory>=8?await requestReview("review-export-index",{}).catch(()=>null):null;
+        signal.throwIfAborted();
+        return recordReviewVideo({views,options,signal,progress,file,source:original,workerSource,catalogSnapshot});
     }
 
     function setFilterActive(value) {
@@ -1939,7 +1969,7 @@
                 const button=view.buttons.get(object.id)??document.createElement("button");
                 button.type="button";
                 button.dataset.uid=object.uid;
-                button.title="Doble clic para enfocar";
+                button.title="Enfocar elemento";
                 markSearchResult(button,object.id);
                 const text=value.trim()?value:"(Vacío)";
                 if(button.textContent!==text)button.textContent=text;
@@ -1970,10 +2000,7 @@
         if(filterActive||filterPending)setFilterActive(false);
         searchSelectionPending=filterPending=false;
         selectObject(object.id,event.ctrlKey,object,false);
-    });
-    $("searchResults").addEventListener("dblclick",event=>{
-        const object=searchItems.get(event.target.closest("button"));
-        if(object&&!event.ctrlKey)focusObject(object);
+        if(!event.ctrlKey)focusObject(object);
     });
 
     function selectSearchMatches(){
@@ -2047,6 +2074,27 @@
         event.target.value = "";
     });
     $("saveConfig").addEventListener("click", preferences.download);
+    let availableVersion;
+    async function updateApp(install){
+        const check=$("checkUpdate"), prepare=$("prepareUpdate"), status=$("updateStatus");
+        if(!directSession){status.textContent="Abrí el visor con el lanzador para buscar actualizaciones.";return;}
+        if(install&&!availableVersion)return;
+        check.disabled=prepare.disabled=true;
+        status.textContent=install?"Descargando y verificando la actualización…":"Consultando GitHub…";
+        try{
+            const response=await fetch("/api/update",{method:install?"POST":"GET",headers:{"X-PlantaMinima-Session":directSession},
+                body:install?availableVersion:undefined,mode:"same-origin",redirect:"error",signal:AbortSignal.timeout(90000)});
+            const result=await response.json();
+            if(!response.ok)throw new Error(result.error??"No se pudo consultar la actualización.");
+            availableVersion=result.version;
+            prepare.hidden=!availableVersion;
+            status.textContent=install?`Versión ${result.prepared} verificada. Cerrá todas las pestañas del visor para instalarla y volvé a abrirlo.`:
+                availableVersion?`Está disponible Planta Mínima Web ${availableVersion}.`:"GitHub todavía no ofrece un paquete más nuevo.";
+        }catch(error){status.textContent=error.message;}
+        finally{check.disabled=prepare.disabled=false;}
+    }
+    $("checkUpdate").onclick=()=>updateApp(false);
+    $("prepareUpdate").onclick=()=>updateApp(true);
     async function modelCache(method){
         const target=source?.remote;
         if(!target)return;

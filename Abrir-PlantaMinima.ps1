@@ -32,6 +32,10 @@ if ($ManagedSession) { $viewSessions = [Collections.Concurrent.ConcurrentDiction
 $cacheRoot = Join-Path $UserDataDirectory 'Cache\models\web-v1'
 $cache = @{ Root = $cacheRoot; Preferences = (Join-Path $UserDataDirectory 'Web'); Gate = [object]::new(); Ready = $false; Size = [long]0; Reserved = [long]0;
     Limit = [long](768MB); Readers = @{}; Items = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase) }
+$cache.Updater=Join-Path $PSScriptRoot 'Actualizar-PlantaMinima.ps1'
+$cache.UpdateGate=[object]::new()
+$cache.UpdateVersion=$null
+$cache.UserData=$UserDataDirectory
 
 $handler = {
     param($context, $address, $sessionKey, $html, $models, $cache, $viewSessions)
@@ -201,6 +205,24 @@ $handler = {
             State-File $cache.Preferences 'configuracion.json' 2MB
             return
         }
+        if($path -ceq '/api/update' -and $request.HttpMethod -cin @('GET','POST')){
+            if(![IO.File]::Exists($cache.Updater)){Reply-Json 503 @{error='Falta el actualizador del paquete.'};return}
+            if(![Threading.Monitor]::TryEnter($cache.UpdateGate)){Reply-Json 409 @{error='Ya hay una comprobación en curso.'};return}
+            try {
+                if($request.HttpMethod -ceq 'GET'){
+                    Reply-Json 200 (& $cache.Updater -Accion Consultar)
+                }else{
+                    if($request.ContentLength64 -lt 5 -or $request.ContentLength64 -gt 30){Reply-Json 400 @{error='Versión no válida.'};return}
+                    $reader=[IO.StreamReader]::new($request.InputStream,[Text.Encoding]::UTF8)
+                    try {$version=$reader.ReadToEnd()}finally{$reader.Dispose()}
+                    $update=& $cache.Updater -Accion Preparar -Version $version -CarpetaDatos $cache.UserData
+                    $cache.UpdateVersion=$update.prepared
+                    Reply-Json 200 $update
+                }
+            } catch {Reply-Json 503 @{error=$_.Exception.Message}}
+            finally {[Threading.Monitor]::Exit($cache.UpdateGate)}
+            return
+        }
         if ($path -cmatch '^/api/model/([a-f0-9]{64})/attribute-bundle$') {
             $modelId=$Matches[1]; [string]$modelData=''
             if (!$models.TryGetValue($modelId,[ref]$modelData)) { Reply-Json 404 @{ error='Maqueta no abierta.' }; return }
@@ -268,7 +290,7 @@ $handler = {
                 $remove = $request.HttpMethod -ceq 'DELETE' -and !$summary.busy
                 foreach($entry in [IO.DirectoryInfo]::new($folder).EnumerateFiles()){
                     if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
-                    if($entry.Name -cnotmatch '^(?:[A-Za-z0-9_.-]+-\d+-\d+\.pmraw|(?:opening-summary|attribute-(?:index-[0-7]|membership-[0-3]|text-[0-3]-[0-3]))\.json)$'){continue}
+                    if($entry.Name -cnotmatch '^(?:[A-Za-z0-9_.-]+-\d+-\d+\.pmraw|(?:opening-summary|attribute-(?:index-[0-7]|membership-[0-3]|(?:text|exact)-[0-3]-[0-3]))\.json)$'){continue}
                     $length=$entry.Length
                     if($remove){
                         try {
@@ -601,4 +623,8 @@ try {
     $listener.Close()
     foreach ($task in $active) { $task.Command.Dispose() }
     $pool.Dispose()
+}
+if($cache.UpdateVersion){
+    try { & $cache.Updater -Accion Instalar -Version $cache.UpdateVersion -CarpetaDatos $UserDataDirectory | Out-Null }
+    catch { Write-Warning $_.Exception.Message }
 }

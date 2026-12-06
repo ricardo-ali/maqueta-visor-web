@@ -12,7 +12,30 @@ function nativeTourReader(bytes){
     const blob=(max=1024*1024)=>{const n=u();if(n>max)throw new Error("Campo de vista demasiado grande.");const start=take(n);return bytes.subarray(start,start+n);};
     const count=(max,stride)=>{const n=u();if(n>max||n*stride>view.byteLength-at)throw new Error("Cantidad de datos de vista inválida.");return n;};
     const point=()=>[f(),f(),f()];
-    return {u,i,f,blob,count,point,text:max=>utf8.decode(blob(max)),byte:()=>bytes[take(1)],uid:()=>nativeUid(bytes.subarray(take(16),at)),done:()=>at===view.byteLength};
+    return {u,i,f,blob,count,point,take:n=>bytes.subarray(take(n),at),text:max=>utf8.decode(blob(max)),byte:()=>bytes[take(1)],uid:()=>nativeUid(bytes.subarray(take(16),at)),done:()=>at===view.byteLength};
+}
+function nativePatternRows(bytes){
+    const reader=nativeTourReader(bytes), magic=String.fromCharCode(...reader.take(8));
+    if(magic!=="MVPAT1\0\0")throw new Error("Formato de patrones original no válido.");
+    const layers=Array.from({length:reader.count(16,12)},()=>{
+        const name=styleHeading(reader.text(4096).replaceAll("\\","/").split("/").at(-1)).replace(/\.(png|bmp)$/i,"");
+        return [stylePatterns.get(name)?.[1]??0,reader.f()];
+    });
+    const patterns=new Map();
+    for(let n=reader.count(100000,24);n-->0;){
+        const uid=reader.uid(), aspect=reader.i(), layer=layers[reader.u()-1];
+        if(layer?.[0]&&layer[1]>=.01&&layer[1]<=10000)patterns.set(uid+"/"+aspect,layer);
+    }
+    if(!reader.done())throw new Error("Datos adicionales en los patrones.");
+    return patterns;
+}
+function groupNativeColors(rows){
+    const grouped=new Map();
+    for(const [uid,rgb,aspect] of rows){
+        if(!grouped.has(uid))grouped.set(uid,[]);
+        grouped.get(uid).push([aspect>=0?aspect:"",rgb]);
+    }
+    return [...grouped].map(([uid,rows])=>[uid,aspectStyleRows(rows.sort((a,b)=>Number(a[0]==="")-Number(b[0]==="")))]);
 }
 function nativeUid(bytes){
     const hex=[3,2,1,0,5,4,7,6,8,9,10,11,12,13,14,15].map(i=>bytes[i].toString(16).padStart(2,"0")).join("");
@@ -108,7 +131,8 @@ function readNativeState(bytes){
     const keys=()=>Array.from({length:src.count(2_000_000,28)},()=>[src.uid(),src.i(),src.i(),src.i()]);
     const exceptions=keys(), hasColors=!!src.u(), uidColors=!!src.u();src.u();
     const colorRows=()=>Array.from({length:src.count(2_000_000,24)},()=>{
-        const uid=src.uid(), aspect=src.i(), rgb=[src.byte()/255,src.byte()/255,src.byte()/255,0];src.byte();
+        const uid=src.uid(), aspect=src.i(), rgb=[src.byte()/255,src.byte()/255,src.byte()/255,0,src.byte()/255];
+        if(rgb[4]<1)rgb[10]=true;
         return [uid,rgb,aspect];
     });
     const styles=colorRows(), paints=colorRows();
@@ -122,7 +146,15 @@ function readNativeState(bytes){
         const points=Array.from({length:src.count(2,36)},()=>{const p=nativeAxes(src.point());src.text(128);src.i();src.i();return p;});
         if(points.length===2)measures.push({a:points[0],b:points[1]});
         const encodedNotes=src.blob(12*1024*1024);
-        nativePattern=!!src.blob(4*1024*1024).length;
+        const patternBytes=src.blob(4*1024*1024);
+        if(patternBytes.length){
+            const patterns=nativePatternRows(patternBytes);
+            nativePattern=!patterns.size;
+            for(const [uid,color,aspect] of styles){
+                const pattern=patterns.get(uid+"/"+aspect);
+                if(pattern){color[3]=pattern[0];color[8]=pattern[1];}
+            }
+        }
         if(encodedNotes.length){
             const notes=nativeTourReader(encodedNotes), notesMagic=notes.text(16);
             if(!/^PMNOTES[1-4]$/.test(notesMagic)||notes.text(16384)!==model)throw new Error("Etiquetas de otra maqueta.");
@@ -142,8 +174,8 @@ function readNativeState(bytes){
     }
     if(!src.done())throw new Error("Datos adicionales en la vista original.");
     return {point,yaw,pitch,distance,focus,half,projection,defaultVisible,exceptions,name,appearance,
-        clip:clipEnabled?box:null,styling:hasColors?styles:[],paints,uidColors,filter,filterActive:!!filter,custom,
-        labels,labelFormat,measures,emphasis,picks,nativePattern,nativePartColors:hasColors&&!uidColors};
+        clip:clipEnabled?box:null,styling:hasColors?groupNativeColors(styles):[],paints:groupNativeColors(paints),uidColors,filter,filterActive:!!filter,custom,
+        labels,labelFormat,measures,emphasis,picks,nativePattern};
 }
 function nativeViewPose(row,appearance){
     const nums=row.slice(3,12).map(Number), [x,y,z,yaw,pitch,distance,,half,projection]=nums;
@@ -199,7 +231,7 @@ function readNativeTour(poses,states,timing){
     return {name,views};
 }
 
-function packNativeView(view,model,pose,partRows,aspectNames){
+function packNativeView(view,model,pose,partRows,aspectNames,aspectEntries=new Map()){
     const out=nativeTourWriter(), style=view.appearance??{}, labels=view.labels??[];
     const poseBytes=(writer,name)=>{
         writer.text("PMVIEW2");writer.text(model);writer.text(name);
@@ -232,14 +264,37 @@ function packNativeView(view,model,pose,partRows,aspectNames){
     }
     poseBytes(out,view.name);hdr(out,view.clip);
     out.u(Number(visible));keys(affectedVisibility);
-    const styles=view.styling??[], paints=view.paints??[];
-    if([...styles,...paints].some(([,value])=>value[3]>0))throw new Error("El recorrido usa patrones web. Exportalo con «Exportar a Excel» para conservarlos.");
-    out.u(Number(!!styles.length));out.u(1);out.u(1);
-    for(const rows of [styles,paints]){
+    const styles=new Map(view.styling??[]), paints=new Map(view.paints??[]), patternNames=[...stylePatterns.keys()];
+    const perAspect=[...styles.values(),...paints.values()].some(value=>value[3]>0||value[9]);
+    const byUid=new Map();
+    if(perAspect)for(const [uid,,,aspect] of partRows){
+        if(!byUid.has(uid))byUid.set(uid,new Set());
+        byUid.get(uid).add(aspect);
+    }
+    const encodeRows=(items,painted)=>{
+        const entries=[];
+        for(const [uid,value] of items){
+            const aspects=perAspect?byUid.get(uid)??[]:[-1];
+            for(const aspect of aspects){
+                const material=materialForAspect(value,styleText(aspectEntries.get(aspect)),aspect);
+                const paint=painted?null:materialForAspect(paints.get(uid),styleText(aspectEntries.get(aspect)),aspect);
+                const selected=paint?.[3]>0?paint:material;
+                if(!selected||painted&&selected[3]>0)continue;
+                const uidBytes=nativeUidBytes(uid), data=new DataView(uidBytes.buffer);
+                entries.push({uidBytes,a:data.getBigUint64(0,true),b:data.getBigUint64(8,true),aspect,material:selected});
+            }
+        }
+        return entries.sort((a,b)=>a.a<b.a?-1:a.a>b.a?1:a.b<b.b?-1:a.b>b.b?1:a.aspect-b.aspect);
+    };
+    for(const [uid,value] of paints)if(value[3]>0&&!styles.has(uid))styles.set(uid,value);
+    const styleRows=encodeRows(styles,false), paintRows=encodeRows(paints,true);
+    out.u(Number(!!styleRows.length));out.u(Number(!perAspect));
+    out.u(Number(![...styleRows,...paintRows].some(row=>row.material[4]<1)));
+    for(const rows of [styleRows,paintRows]){
         out.u(rows.length);
-        for(const [uid,value,aspect] of rows){
-            out.raw(nativeUidBytes(uid));out.i(aspect??-1);
-            out.raw(Uint8Array.from([...value.slice(0,3).map(v=>Math.round(v*255)),255]));
+        for(const {uidBytes,material,aspect} of rows){
+            out.raw(uidBytes);out.i(aspect);
+            out.raw(Uint8Array.from([...material.slice(0,3),material[4]??1],v=>Math.round(v*255)));
         }
     }
     out.u(1);out.u(Number(!!view.emphasis));
@@ -265,10 +320,28 @@ function packNativeView(view,model,pose,partRows,aspectNames){
         }
         out.blob(modelNotes.finish());
     }else out.u(0);
-    out.u(0);return out.finish();
+    const textureRows=styleRows.filter(row=>row.material[3]>0);
+    if(!textureRows.length){out.u(0);return out.finish();}
+    if(textureRows.length>100000)throw new Error("La vista supera el límite de patrones del formato original.");
+    const patterns=nativeTourWriter(), layers=new Map();
+    for(const {material} of textureRows){
+        const tag=material[3]+"/"+(material[8]??1);
+        if(!layers.has(tag))layers.set(tag,layers.size+1);
+    }
+    if(layers.size>16)throw new Error("La vista supera 16 combinaciones de patrón y escala del formato original.");
+    patterns.raw(Uint8Array.of(77,86,80,65,84,49,0,0));patterns.u(layers.size);
+    for(const tag of layers.keys()){
+        const [layer,size]=tag.split("/").map(Number);
+        patterns.text("patrones/"+patternNames[layer-1]+".png");patterns.f(size);
+    }
+    patterns.u(textureRows.length);
+    for(const {uidBytes,aspect,material} of textureRows){
+        patterns.raw(uidBytes);patterns.i(aspect);patterns.u(layers.get(material[3]+"/"+(material[8]??1)));
+    }
+    out.blob(patterns.finish());return out.finish();
 }
 
-async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
+async function buildNativeReviewTour(name,views,readParts,aspectNames,model,aspectEntries=new Map()){
     const poses=[nativeTourColumns],states=[["ID","Bloque","Datos"]];
     const fileId=model??"PlantaMinimaWeb";
     let originalModel;
@@ -291,9 +364,12 @@ async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
         const half=camera.span*camera.height/(2*camera.width), distance=half/Math.tan((view.appearance?.fov??60)*Math.PI/360);
         const [x,y,z]=nativeAxes([camera.x,camera.y,camera.z]);
         poses.push([name,i+1,view.name,x,y,z,angles.yaw,angles.pitch,distance,distance,half,Number(!!camera.parallel),id]);
-        const uids=[...new Set([...(view.selection??[]),...(view.hidden??[]),...(view.isolated??[])])];
+        const styles=[...(view.styling??[]),...(view.paints??[])];
+        const styled=styles.some(([,value])=>value[3]>0||value[9])?styles.map(([uid])=>uid):[];
+        const uids=[...new Set([...(view.selection??[]),...(view.hidden??[]),...(view.isolated??[]),...styled,
+            ...(view.partVisibility?.exceptions??[]).map(([uid])=>uid)])];
         const parts=await readParts(uids);
-        const bytes=packNativeView(view,fileId,{camera,angles,distance,half},parts,aspectNames);
+        const bytes=packNativeView(view,fileId,{camera,angles,distance,half},parts,aspectNames,aspectEntries);
         if(bytes.length>12*1024*1024)throw new Error("La vista supera 12 MiB de estado intercambiable.");
         for(let at=0;at<bytes.length;at+=9000)states.push([id,at/9000+1,btoa(String.fromCharCode(...bytes.subarray(at,at+9000)))]);
     }
@@ -301,7 +377,7 @@ async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
     return xmlWorkbook([["Recorrido",poses],["Estado",states],["Tiempos", [nativeTimingColumns,...times]]]);
 }
 
-async function exportNativeReviewTour(name,views,readParts,aspectNames,model){
+async function exportNativeReviewTour(name,views,readParts,aspectNames,model,aspectEntries){
     const filename=name.replace(/[^\p{L}\p{N}_.-]+/gu,"-")||"Recorrido";
-    downloadReview(await buildNativeReviewTour(name,views,readParts,aspectNames,model),`PlantaMinima-${filename}-original.xml`);
+    downloadReview(await buildNativeReviewTour(name,views,readParts,aspectNames,model,aspectEntries),`PlantaMinima-${filename}-original.xml`);
 }

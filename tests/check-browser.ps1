@@ -26,6 +26,7 @@
     [switch]$RequirePreparedVideo,
     [switch]$BenchmarkHevc,
     [string]$RefreshFixtureIndex,
+    [string]$RefreshFixtureNode,
     [string[]]$EquipmentUid,
     [int]$AttributeTimeout = 420,
     [string]$Screenshot,
@@ -357,17 +358,24 @@ try {
     const imported=readNativeTour([nativeTourColumns,["Ruta",1,"Vista",10,30,20,.13,.24,42,42,24,0,"v1"]],[["ID","Bloque","Datos"],["v1",1,btoa(String.fromCharCode(...native))]]);
     verify(imported.views[0].camera.z===30&&imported.views[0].selectionParts[0][1][0]===7,"Recorrido original");
     const original=imported.views[0], edited=structuredClone(original);
-    edited.camera.x+=3;edited.name="Vista modificada";
+    edited.camera.x+=3;edited.name="Vista modificada";edited.hold=4.25;edited.transition=.75;
     const round=await importReviewTour(await buildNativeReviewTour("Ruta revisada",[edited],async()=>[],[]));
     const recovered=round.views[0];
     verify(round.name==="Ruta revisada"&&recovered.name===edited.name&&recovered.camera.x===edited.camera.x&&
         recovered.selectionParts[0][1][0]===7&&recovered.labels[0].text==="A\nB"&&recovered.clip.join()===edited.clip.join()&&
-        JSON.stringify(recovered.appearance)===JSON.stringify(edited.appearance)&&recovered.filter.children[0].value==="A","Ida y vuelta con Excel XML nativo");
+        JSON.stringify(recovered.appearance)===JSON.stringify(edited.appearance)&&recovered.filter.children[0].value==="A"&&
+        recovered.hold===4.25&&recovered.transition===.75,"Ida y vuelta con Excel XML nativo");
     const tasks=new Map([[1,{start:0,end:reviewDay}],[2,{start:0,end:reviewDay}]]),
         geometry=new Map([[1,[0,0,0,4,1,1,true]],[2,[10,0,0,11,1,1,false]]]);
     const flags={future:true,geometry,eye:[-2,0,0]}, order=timelineOrder(tasks,-reviewDay,0,geometry,flags.eye);
     const staggered=timelineSnapshot(tasks,flags,0,-reviewDay,.14,order);
     verify(staggered.hidden.has(2)&&staggered.colors.get(1)?.[6]?.join()==="0,2,1","Aparición escalonada y frente sobre la tubería");
+    geometry.get(1)[7]=[[7,{first:[0,0,0],end:[4,0,0],u:[1,0,0],length:4}]];
+    geometry.get(2)[6]=true;
+    geometry.get(2)[7]=[[8,{first:[5,1,0],end:[4,0,0],center:[4,1,0],angle:Math.PI/2,u:[1,0,0],v:[0,1,0]}]];
+    const linked=timelineOrder(tasks,-reviewDay,0,geometry,flags.eye);
+    const revealed=timelineSnapshot(tasks,flags,0,-reviewDay,.85,linked);
+    verify(linked.directions.get(2)===true&&revealed.colors.get(2)[7].get(8).reverse===true,"El avance sigue el codo conectado en el sentido de la línea");
     const scene=document.createElement("canvas"), probe=createMeshRenderer(scene,()=>{},()=>{}), blit=document.createElement("canvas");
     blit.width=96;blit.height=72;const context=blit.getContext("2d");
     probe.begin([0,0,0]);probe.add({vertices:new Float32Array([-2,0,-2,2,0,-2,0,0,2]),colors:new Uint8Array([200,20,20,255,200,20,20,255,200,20,20,255]),indices:new Uint32Array([0,1,2]),opaque:3,partBounds:new Float32Array([-2,0,-2,2,0,2]),partEnds:new Uint32Array([3]),objectIds:new Uint32Array([0]),partIds:new Uint32Array([7]),aspects:new Uint32Array([2]),parts:1});probe.publish();
@@ -395,6 +403,10 @@ try {
     probe.setStyles(new Map([[0,[200/255,20/255,20/255,0,1,1,[0,0,1]]]]));
     const reveal=light("flat",40);
     verify(reveal[offset(37,36)]!==200&&reveal[offset(59,36)]===200,"El frente revela solo la mitad de la superficie");
+    probe.setStyles(new Map([[0,[200/255,20/255,20/255,0,1,1,[0,0,1],
+        new Map([[7,{center:[0,0,0],angle:Math.PI,u:[1,0,0],v:[0,0,1],t:.5,reverse:false}]])]]]));
+    const angular=light("flat",40);
+    verify(angular[offset(43,49)]===200&&angular[offset(43,23)]!==200,"El codo usa un frente angular");
     probe.setStyles(new Map());
     verify(edges.some((v,i)=>i%4===1&&v===255&&edges[i-1]===0&&edges[i+1]===0),"La medición conserva su color sobre el contorno");
     const widget=document.createElement("canvas"), hits=[];
@@ -427,6 +439,19 @@ try {
     const front=probe.trace(ray,false), behind=probe.trace(ray,true);
     verify(front.id===9&&visibleSmall[middle]<200&&Math.abs(ray.origin[1]+front.distance*ray.direction[1]-1)<1e-6,"Punto exacto sobre la superficie visible");
     verify(behind.id===0&&Math.abs(ray.origin[1]+behind.distance*ray.direction[1])<1e-6,"La superficie transparente oculta se ignora");
+    const glass=document.createElement("canvas"), layered=createMeshRenderer(glass,()=>{},()=>{});
+    layered.begin([0,0,0]);
+    layered.add({vertices:Float32Array.of(-2,1,-2,2,1,-2,0,1,2,-2,0,-2,2,0,-2,0,0,2),
+        colors:Uint8Array.of(240,0,0,128,240,0,0,128,240,0,0,128,0,0,240,128,0,0,240,128,0,0,240,128),
+        indices:Uint32Array.of(0,1,2,3,4,5),opaque:0,partEnds:Uint32Array.of(3,6),
+        partBounds:Float32Array.of(-2,1,-2,2,1,2,-2,0,-2,2,0,2),objectIds:Uint32Array.of(0,1),parts:2});
+    layered.publish();
+    layered.draw({x:0,y:0,z:0,span:6}, {yaw:0,pitch:0},{width:96,height:72,ratio:1},
+        {...defaultWebPreferences,textureMode:"normal",lighting:"flat",ground:false,transparency:true,minimumPixels:0},0,Infinity,100,null,true);
+    context.drawImage(glass,0,0);
+    const pixel=context.getImageData(48,36,1,1).data;
+    verify(pixel[0]>pixel[2],"Transparencias intercaladas en un mismo lote");
+    layered.clear();
     const input=document.querySelector("#minimumPixels");input.value="37";input.dispatchEvent(new Event("change"));
     verify(JSON.parse(localStorage.getItem("planta-minima-web.v1")).minimumPixels===37,"Guardar el umbral editable");
     input.value="20";input.dispatchEvent(new Event("change"));
@@ -457,6 +482,21 @@ try {
     verify(history.residency().archived.includes(41),"Se conservan los buffers de la zona anterior");
     verify(history.resumeZone({x:0,y:0,z:0})&&history.residency().batches[0]===41,"Se recuperan los buffers sin volver a subirlos");
     history.clear();
+    const template={name:"Prueba",camera:{x:0,y:0,z:0,width:96,height:72,span:6},angles:{yaw:0,pitch:0},hold:.1,transition:.1};
+    const sequence=Array.from({length:6},(_,i)=>({...template,camera:{...template.camera,x:i/4}}));
+    const segments=[], videoWorker=`self.onmessage=({data})=>{
+        if(data.type==="open"){postMessage({type:"ready",frame:[-3,-3,3,3],ground:0});return;}
+        if(data.type!=="scene")return;
+        postMessage({type:"scene-start",origin:[0,0,0]});
+        postMessage({type:"scene-batch",batch:{vertices:Float32Array.of(-2,0,-2,2,0,-2,0,0,2),
+            colors:Uint8Array.of(230,18,20,255,230,18,20,255,230,18,20,255),indices:Uint32Array.of(0,1,2),
+            opaque:3,partBounds:Float32Array.of(-2,0,-2,2,0,2),partEnds:Uint32Array.of(3),objectIds:Uint32Array.of(1),partIds:Uint32Array.of(1)}});
+        postMessage({type:"scene-end",parts:1,errors:0});
+    }`;
+    const longVideo=await recordReviewVideo({views:sequence,options:{w:96,h:72,fps:10,format:"webm",quality:"fast"},
+        signal:new AbortController().signal,progress:value=>segments.push(value),file:{},source:{},workerSource:videoWorker});
+    verify(longVideo.size>100&&segments.filter(value=>typeof value==="string"&&value.startsWith("Preparando vistas")).length===2&&
+        segments.at(-1).frame===11&&segments.at(-1).preparationMs>0,"Exportación de seis vistas en dos tramos con tiempos por etapa");
     let mp4;
     try{mp4=await createMp4Encoder({width:96,height:72,fps:24,frameCount:4,quality:"fast"});}
     catch(error){return "PASS rótulos, avance, XLSX, recorrido original y Blueprint; H.264 no disponible: "+error.message;}
@@ -559,6 +599,28 @@ try {
         else { 'PASS apertura y carga por zona en la maqueta real' }
         $first.scene | Format-List
         if($RequireCatalogCache -and !$first.index.indexCache){throw 'La reapertura no reutilizó el catálogo espacial.'}
+        if($RefreshFixtureNode){
+            $fixture=(Resolve-Path -LiteralPath $RefreshFixtureNode).Path
+            if([IO.Directory]::Exists($fixture)){
+                if($first.scene.firstNode -cnotmatch '^(?:lod[0-9]+nodes|proceduralnodes)/[0-9]+\.bytes$'){throw 'La escena no informó el nodo inicial.'}
+                $fixture=(Resolve-Path -LiteralPath (Join-Path $fixture $first.scene.firstNode)).Path
+            }
+            $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+            if(!$fixture.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase)-or
+                !$fixture.StartsWith($directory.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)-or
+                $fixture -cnotmatch '\\(?:lod[0-9]+nodes|proceduralnodes)\\[0-9]+\.bytes$'){
+                throw 'La prueba de nodo necesita una maqueta temporal.'
+            }
+            $camera=Read-Js 'JSON.stringify(plantaMinimaStatus.camera)'
+            $stamp=[IO.File]::GetLastWriteTimeUtc($fixture)
+            try{
+                [IO.File]::SetLastWriteTimeUtc($fixture,$stamp.AddSeconds(5))
+                $changed=Wait-Viewer 75 "plantaMinimaStatus.request>$($first.request) && plantaMinimaStatus.scene?.refreshNodes>0 && plantaMinimaStatus.phase==='done'"
+                if($changed.index.stamp -cne $first.index.stamp -or $changed.scene.reusedParts -lt 1 -or $changed.scene.refreshErrors -or
+                    (Read-Js 'JSON.stringify(plantaMinimaStatus.camera)') -cne $camera){throw 'El nodo actualizado invalidó la escena completa.'}
+                "PASS nodo actualizado sin cambiar el índice ni el encuadre · $($changed.scene.reusedParts) partes reutilizadas"
+            }finally{[IO.File]::SetLastWriteTimeUtc($fixture,$stamp)}
+        }
         if($RefreshFixtureIndex){
             $fixture=(Resolve-Path -LiteralPath $RefreshFixtureIndex).Path
             $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
@@ -809,7 +871,7 @@ try {
             if($ViewerUrl){Wait-Viewer 22 'window.openingSamples?.length===2' | Out-Null}
             $samples=Read-Js 'window.openingSamples??[]'
             [ordered]@{firstMs=$first.firstDrawing.ms;indexMs=$first.index.elapsed;indexCache=$first.index.indexCache;baseMs=$first.scene.base.elapsed;sceneMs=$first.scene.elapsed;
-                parts=$first.scene.parts;curves=$first.scene.proceduralParts;samples=$samples} | ConvertTo-Json -Depth 5 -Compress
+                parts=$first.scene.parts;curves=$first.scene.proceduralParts;triangles=$first.scene.triangles;phases=$first.index.phases;samples=$samples} | ConvertTo-Json -Depth 5 -Compress
             if($WaitCatalogPublication){
                 $state=Wait-Viewer 60 'plantaMinimaStatus.index.indexSaved!==undefined'
                 if(!$state.index.indexSaved){throw "No se publicó el catálogo espacial. HTTP $($state.index.indexSaveStatus)."}
@@ -834,6 +896,7 @@ try {
                 Read-Js '(()=>{const hit=document.querySelector("#searchResults button");hit.click();hit.dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));})()' | Out-Null
                 $near=Wait-Viewer 120 "plantaMinimaStatus.request>$prior && plantaMinimaStatus.phase==='done'"
                 [ordered]@{uid=$uid;elapsedMs=$timer.ElapsedMilliseconds;firstDetailMs=$near.scene.firstDetail;focused=$near.scene.focusedParts;
+                    focusExpected=$near.scene.focusExpected;focusMs=$near.scene.focusElapsed;
                     detail=$near.scene.detail;parts=$near.scene.parts;reused=$near.scene.reusedParts;errors=$near.scene.errors} | ConvertTo-Json -Compress
             }
             if($RequirePreparedVideo){
@@ -871,6 +934,7 @@ try {
                 Read-Js "window.preparedPlayer=document.createElement('video');preparedPlayer.src=URL.createObjectURL(new Blob([Uint8Array.from(atob('$raw'),c=>c.charCodeAt(0))],{type:'video/mp4'}));preparedPlayer.load();" | Out-Null
                 Wait-Viewer 12 'preparedPlayer.readyState>=2&&preparedPlayer.videoWidth===320&&Math.abs(preparedPlayer.duration-.6)<.04' | Out-Null
                 "PASS exportación de dos vistas reales con el mismo encuadre · $($videoTimer.ElapsedMilliseconds) ms"
+                Read-Js 'plantaMinimaStatus.review.lastVideo??null' | ConvertTo-Json -Compress
             }
             if($BenchmarkDetail){
                 foreach($point in @(@{x=708;y=460},@{x=875;y=506},@{x=708;y=460})){
@@ -1448,8 +1512,11 @@ pick("Exportar a Excel").click();
     if($ViewerUrl -and $socket.State -eq [Net.WebSockets.WebSocketState]::Open){
         try{Invoke-Cdp 'Page.navigate' @{url='about:blank'} | Out-Null}catch{}
     }
+    if($socket.State -eq [Net.WebSockets.WebSocketState]::Open){
+        try{Invoke-Cdp 'Browser.close' @{} 1500 | Out-Null}catch{}
+    }
     $socket.Dispose()
-    if (!$process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }
+    if (!$process.HasExited -and !$process.WaitForExit(2000)) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }
     $process.Dispose()
     $root = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
     $resolved = [IO.Path]::GetFullPath($profile)

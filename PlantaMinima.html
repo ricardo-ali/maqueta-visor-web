@@ -180,7 +180,7 @@ input[type="color"] { width: 44px; height: 30px; }
         </svg></div>
         <div id="walkReticle" aria-hidden="true"></div>
         <div id="zoomRectangle" class="zoom-rectangle" hidden></div>
-        <h1 id="startupTitle">Planta Minima - Versión: 0.9.9</h1>
+        <h1 id="startupTitle">Planta Minima - Versión: 0.9.10</h1>
         <div id="detailLoading" class="detail-loading" role="status" hidden>Cargando…</div>
         <div id="loadBox" class="load-box" hidden>
             <span id="loadText" role="status">Cargando…</span>
@@ -348,16 +348,26 @@ function createModelCore() {
     }
 
     class StreamReader {
-        constructor(reader) {
+        constructor(reader, lookahead) {
             this.reader = reader;
+            this.lookahead = lookahead;
+            this.reading = null;
+            this.waitMs = 0;
             this.chunk = new Uint8Array(0);
             this.offset = 0;
             this.consumed = 0;
         }
         async available() {
             while (this.offset === this.chunk.length) {
-                const { value, done } = await this.reader.read();
+                const start=performance.now();
+                const { value, done } = await (this.reading??this.reader.read());
+                this.waitMs+=performance.now()-start;
                 if (done) return false;
+                if(this.lookahead){
+                    this.reading=this.reader.read();
+                    // Cancellation also covers a prefetch the consumer never needs.
+                    this.reading.catch(()=>{});
+                }
                 this.chunk = value;
                 this.offset = 0;
             }
@@ -426,9 +436,9 @@ function createModelCore() {
         return n - history;
     }
 
-    async function decodeFrame(stream, onBlock, limit = maxDecoded) {
+    async function decodeFrame(stream, onBlock, limit = maxDecoded, lookahead=false) {
         const reader = stream.getReader();
-        const input = new StreamReader(reader);
+        const input = new StreamReader(reader,lookahead);
         try {
             if (uint(await input.take(4)) !== 0x184d2204) fail("El archivo no contiene una trama LZ4 compatible.");
             const descriptor = await input.take(2);
@@ -473,7 +483,7 @@ function createModelCore() {
             if (hash && uint(await input.take(4)) !== hash.value()) fail("El contenido LZ4 no pasa la comprobación de integridad.");
             if (expected !== null && total !== expected) fail("La longitud del índice difiere de la declarada.");
             if (await input.available()) fail("La trama LZ4 contiene bytes adicionales.");
-            return { bytes: input.consumed, decoded: total, blocks };
+            return { bytes: input.consumed, decoded: total, blocks, waitMs:input.waitMs };
         } finally {
             try { await reader.cancel(); } finally { reader.releaseLock(); }
         }
@@ -665,6 +675,9 @@ function createModelCore() {
             this.size = new Float64Array(3);
             this.uid = new Uint32Array(4);
             this.partIds = new Set();
+            this.firstPartId = -1;
+            this.partCount = 0;
+            this.objectFlags = 0;
             this.nodes = catalog.geometryRows ? new Uint32Array(32) : null;
             this.counts = catalog.geometryRows ? new Uint32Array(32) : null;
             this.proceduralNode = new Uint32Array(1);
@@ -718,11 +731,11 @@ function createModelCore() {
                     if ((key & 7) !== 2 || flags) fail("Referencia de geometría inválida.");
                     flags = field === 20 ? 1 : 2;
                     if (flags === 1 && this.nodes) {
-                        this.counts.fill(0);
-                        coarsest = coarsestTriangles(message.child(), this.nodes, this.counts);
-                        if (coarsest >= 0) {
+                        const levels = coarsestTriangles(message.child(), this.nodes, this.counts);
+                        if (levels >= 0) {
+                            coarsest = levels & 31;
+                            finest = levels >>> 5;
                             triangles = this.counts[coarsest];
-                            finest = this.counts.findIndex(count => count > 0);
                         }
                     } else {
                         this.proceduralNode[0] = 0;
@@ -731,8 +744,10 @@ function createModelCore() {
                     }
                 } else message.skip(key & 7);
             }
-            if (!box || partId > 0x7fffffff || this.partIds.has(partId)) fail("Parte incompleta o duplicada.");
-            this.partIds.add(partId);
+            if (!box || partId > 0x7fffffff || partId===this.firstPartId || this.partCount>1&&this.partIds.has(partId))
+                fail("Parte incompleta o duplicada.");
+            if(this.partCount++===0)this.firstPartId=partId;
+            else this.partIds.add(partId);
             if (coarsest >= 0) {
                 const ceiling = Math.max(triangles, Math.min(8192, Math.max(256, triangles * 8)));
                 let base = coarsest;
@@ -745,16 +760,18 @@ function createModelCore() {
             } else if (flags === 2 && this.nodes) {
                 this.catalog.addProcedural(partId, color, this.proceduralNode[0], triangles, this.minimum, this.size, aspect);
             }
-            return { triangles, flags };
+            this.objectFlags|=flags;
+            return triangles;
         }
         object(data, start, end) {
             const geometryStart = this.catalog.geometryCount;
             this.bounds.fill(Infinity, 0, 3);
             this.bounds.fill(-Infinity, 3);
             this.uid.fill(0);
-            this.partIds.clear();
+            if(this.partCount>1)this.partIds.clear();
+            this.partCount=this.objectFlags=0;
+            this.firstPartId=-1;
             const message = new Message(data, start, end);
-            let flags = 0;
             let triangles = 0;
             let identified = false;
             while (message.p < end) {
@@ -765,14 +782,12 @@ function createModelCore() {
                     identified = true;
                     readUid(message.child(), this.uid);
                 } else if (field === 2) {
-                    if ((key & 7) !== 2 || this.partIds.size === 2_000_000) fail("Partes del objeto fuera de límite.");
-                    const part = this.part(message.child());
-                    flags |= part.flags;
-                    triangles += part.triangles;
+                    if ((key & 7) !== 2 || this.partCount === 2_000_000) fail("Partes del objeto fuera de límite.");
+                    triangles += this.part(message.child());
                 } else message.skip(key & 7);
             }
-            if (!identified || !this.partIds.size) fail("Objeto sin UID o sin partes en octree.");
-            this.catalog.add(this.bounds, this.uid, this.partIds.size, triangles, flags, geometryStart);
+            if (!identified || !this.partCount) fail("Objeto sin UID o sin partes en octree.");
+            this.catalog.add(this.bounds, this.uid, this.partCount, triangles, this.objectFlags, geometryStart);
         }
         feed(chunk) {
             let bytes = chunk;
@@ -886,6 +901,7 @@ function createModelCore() {
         let triangles = 0;
         let levels = 0;
         let coarsest = -1;
+        let finest = -1;
         while (message.p < message.end) {
             const key = message.key();
             if (key >>> 3 === 10) {
@@ -904,12 +920,13 @@ function createModelCore() {
                         if (node > 0x7fffffff) fail("Identificador de nodo fuera de rango.");
                     } else reference.skip(tag & 7);
                 }
+                if(nodes)counts[levels-1]=count??0;
                 if (count) {
                     triangles = count;
                     coarsest = levels - 1;
                     if (nodes) {
                         nodes[coarsest] = node;
-                        counts[coarsest] = count;
+                        if(finest<0)finest=coarsest;
                     }
                 }
             } else if (proceduralNode && key === 88) {
@@ -918,27 +935,30 @@ function createModelCore() {
                 proceduralNode[0] = node;
             } else message.skip(key & 7);
         }
-        return nodes ? coarsest : triangles;
+        return nodes ? (coarsest<0?-1:coarsest|(finest<<5)) : triangles;
     }
 
     async function readModel(stream, { progress = () => {}, preview = () => {}, retainGeometry = false, extendedPreview = false } = {}) {
         const catalog = new Catalog(retainGeometry);
         const parser = new OctreeParser(catalog);
         let nextPreview = 24000;
-        let parseMs = 0;
+        let parseMs = 0, previewMs=0;
+        const startRead=performance.now();
         const stats = await decodeFrame(stream, (chunk, consumed, decoded, blocks) => {
             const start = performance.now();
             parser.feed(chunk);
             parseMs += performance.now() - start;
             if (catalog.count >= nextPreview) {
                 const continued=nextPreview!==24000;
-                nextPreview=extendedPreview&&!continued?320000:Infinity;
+                nextPreview=extendedPreview&&!continued?128000:Infinity;
+                const start=performance.now();
                 preview(catalog.sample(2600),catalog.count,retainGeometry?catalog:null,continued);
+                previewMs+=performance.now()-start;
             }
             if (blocks % 16 === 0) progress({ consumed, decoded, objects: catalog.count });
-        });
+        },maxDecoded,extendedPreview);
         parser.finish();
-        return { catalog, stats: { ...stats, parseMs } };
+        return { catalog, stats: { ...stats, parseMs, previewMs, decodeMs:Math.max(0,performance.now()-startRead-stats.waitMs-parseMs-previewMs) } };
     }
 
     return { Catalog, OctreeParser, Message, readUid, readPoint, XxHash32, checksum, decodeFrame, readModel };
@@ -1303,6 +1323,25 @@ function createCatalogCache(model) {
 if(typeof module==="object"&&module.exports)module.exports=createCatalogCache;
 
 function createGeometryRays() {
+    function partTree(boxes) {
+        const order=Array.from({length:boxes.length/6},(_,i)=>i);
+        function split(parts){
+            const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+            for(const part of parts)for(let axis=0;axis<3;axis++){
+                const at=part*6+axis;
+                bounds[axis]=Math.min(bounds[axis],boxes[at]);
+                bounds[axis+3]=Math.max(bounds[axis+3],boxes[at+3]);
+            }
+            if(parts.length<=12)return {bounds,parts};
+            let axis=0;
+            for(let i=1;i<3;i++)if(bounds[i+3]-bounds[i]>bounds[axis+3]-bounds[axis])axis=i;
+            parts.sort((a,b)=>boxes[a*6+axis]+boxes[a*6+axis+3]-boxes[b*6+axis]-boxes[b*6+axis+3]);
+            const mid=parts.length>>>1;
+            return {bounds,left:split(parts.slice(0,mid)),right:split(parts.slice(mid))};
+        }
+        return order.length>=64?split(order):null;
+    }
+
     function collectBounds(vertices, boxes, offset, first, end) {
         let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
         for (let p = first; p < end; p += 3) {
@@ -1411,15 +1450,29 @@ function createGeometryRays() {
         const candidates = [];
         for (const batch of batches) {
             if(batch.bounds && entryDistance(batch.bounds,0,start,ray.direction,inverse)>=maximum)continue;
-            let first = 0;
-            for (let i = 0; i < batch.partEnds.length; i++) {
+            const addPart=i=>{
                 const end = batch.partEnds[i];
-                if (opaqueOnly && end > batch.opaque) break;
-                if (batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6)) { first = end; continue; }
+                if (opaqueOnly && end > batch.opaque || batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6))return;
                 const entry = entryDistance(batch.partBounds, i * 6, start, ray.direction, inverse);
-                if (entry < maximum) candidates.push({ batch, first, end, entry, part: i });
-                first = end;
+                if (entry < maximum) candidates.push({ batch, first:i?batch.partEnds[i-1]:0, end, entry, part: i });
+            };
+            if(batch.resource){
+                const resource=batch.resource;
+                if(resource.partTree===undefined)resource.partTree=partTree(batch.partBounds);
+                if(resource.partTree){
+                    const parts=[];
+                    const visit=node=>{
+                        if(entryDistance(node.bounds,0,start,ray.direction,inverse)>=maximum)return;
+                        if(node.parts)parts.push(...node.parts);
+                        else {visit(node.left);visit(node.right);}
+                    };
+                    visit(resource.partTree);
+                    parts.sort((a,b)=>a-b);
+                    for(const i of parts)addPart(i);
+                    continue;
+                }
             }
+            for(let i=0;i<batch.partEnds.length&&(!opaqueOnly||batch.partEnds[i]<=batch.opaque);i++)addPart(i);
         }
         candidates.sort((a, b) => a.entry - b.entry);
         let best = maximum;
@@ -2349,7 +2402,26 @@ function createProceduralReader(model, meshes, rays, expansion = 4) {
             omitted, deferred, reused, lastError,rejectedPart };
     }
 
-    return { readNode, pack, attachPersistent, clearPersistent };
+    function centerline(node,record,axis){
+        const commands=commandsOf(node.data,record);
+        if(commands.length!==1)return null;
+        const {kind,position,rotation,values:[a,b,c]}=commands[0];
+        if(![31,32,44].includes(kind))return null;
+        const m=rotationXYZ(rotation), order=[0,axis,3-axis];
+        const u=order.map(i=>m[i*3]), v=order.map(i=>m[i*3+1]);
+        const first=order.map(i=>position[i]);
+        if(kind===44){
+            if(!(a>0&&a<tau&&c>0))return null;
+            const center=first.map((value,i)=>value+v[i]*c);
+            const end=center.map((value,i)=>value+c*(u[i]*Math.sin(a)-v[i]*Math.cos(a)));
+            return {center,u,v,angle:a,first,end};
+        }
+        const length=kind===32?b:c;
+        if(!(length>0))return null;
+        return {first,end:first.map((value,i)=>value+u[i]*length),u,length};
+    }
+
+    return { readNode, pack, attachPersistent, clearPersistent,centerline };
 }
 
 if (typeof module === "object" && module.exports) module.exports = createProceduralReader;
@@ -2363,9 +2435,13 @@ function createAttributeReader(model, read) {
 
     function message(data) { return new model.Message(data, 0, data.byteLength); }
 
-    function valueBits(value){
+    function valueHash(value){
         let hash=0x811c9dc5;
         for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),0x01000193);
+        return hash;
+    }
+
+    function valueBits(hash){
         const jump=((hash>>>16)|1)*45;
         return [hash&4095,(hash+jump)&4095,(hash+jump*2)&4095,(hash+jump*3)&4095];
     }
@@ -2389,6 +2465,21 @@ function createAttributeReader(model, read) {
 
     function mayContain(encoded,value){
         if(!encoded)return false;
+        if(encoded.startsWith("~")){
+            let fingerprints;
+            try{fingerprints=atob(encoded.slice(1));}catch{return true;}
+            if(!fingerprints.length||fingerprints.length%3)return true;
+            const hash=valueHash(value)>>>8;
+            let lo=0,hi=fingerprints.length/3;
+            while(lo<hi){
+                const mid=(lo+hi)>>>1, at=mid*3;
+                const candidate=(fingerprints.charCodeAt(at)<<16)|(fingerprints.charCodeAt(at+1)<<8)|fingerprints.charCodeAt(at+2);
+                if(candidate===hash)return true;
+                if(candidate<hash)lo=mid+1;
+                else hi=mid;
+            }
+            return false;
+        }
         if(encoded.startsWith("[")){
             try {
                 const values=JSON.parse(encoded);
@@ -2398,7 +2489,16 @@ function createAttributeReader(model, read) {
         let mask;
         try{mask=atob(encoded);}catch{return true;}
         if(mask.length!==512)return true;
-        return valueBits(value).every(bit=>mask.charCodeAt(bit>>>3)&(1<<(bit&7)));
+        return valueBits(valueHash(value)).every(bit=>mask.charCodeAt(bit>>>3)&(1<<(bit&7)));
+    }
+
+    function packFingerprints(hashes){
+        const ordered=Uint32Array.from(hashes).sort(), bytes=new Uint8Array(ordered.length*3);
+        for(let i=0;i<ordered.length;i++){
+            const hash=ordered[i], at=i*3;
+            bytes[at]=hash>>>16;bytes[at+1]=hash>>>8;bytes[at+2]=hash;
+        }
+        return "~"+btoa(String.fromCharCode(...bytes));
     }
 
     function decode(field) {
@@ -2566,6 +2666,7 @@ function createAttributeReader(model, read) {
             const matches = [];
             const membership=(exact||simple)&&journal?.recordMembership?new Uint8Array(simple?2048:512):null;
             let exactValues=exact&&membership?new Set():null;
+            let fingerprints=exactValues?new Set():null;
             let hasValue=false;
             let complete=false;
             try {
@@ -2631,7 +2732,14 @@ function createAttributeReader(model, read) {
                         if(value===undefined){
                             value=raw.trim().toLowerCase();
                             if(normalized.size<4096)normalized.set(raw,value);
-                            if(membership)for(const bit of valueBits(value))membership[bit>>>3]|=1<<(bit&7);
+                            if(membership){
+                                const hash=valueHash(value);
+                                for(const bit of valueBits(hash))membership[bit>>>3]|=1<<(bit&7);
+                                if(fingerprints){
+                                    fingerprints.add(hash>>>8);
+                                    if(fingerprints.size>4096)fingerprints=null;
+                                }
+                            }
                             if(exactValues){
                                 exactValues.add(value);
                                 if(exactValues.size>96||value.length>256)exactValues=null;
@@ -2672,7 +2780,8 @@ function createAttributeReader(model, read) {
                     if(membership){
                         const dictionary=exactValues?JSON.stringify([...exactValues]):"";
                         const mask=(simple?hasValue:membership.some(Boolean))?btoa(String.fromCharCode(...membership)):"";
-                        journal.recordMembership(id,dictionary.length<=2048&&dictionary?dictionary:mask);
+                        const compact=fingerprints?.size?packFingerprints(fingerprints):mask;
+                        journal.recordMembership(id,dictionary.length<=2048&&dictionary?dictionary:compact);
                     }
                 }
                 onGroup(matches, ++completed, upper.length, failures);
@@ -3058,7 +3167,7 @@ function runViewerWorker() {
     let attributeSchema;
     let reviewJob, customDefinitions=[];
     const send = (message, transfer = []) => self.postMessage(message, transfer);
-    const pendingFiles = new Map(), cache = new Map(), nodeReads = new Map();
+    const pendingFiles = new Map(), cache = new Map(), nodeReads = new Map(), invalidated=new Map();
     const memoryGiB = self.navigator?.deviceMemory || 4;
     const cacheLimit = Math.min(224, Math.max(40, memoryGiB * 28)) * 1024 * 1024;
     const expansion = Math.min(8, Math.max(1, memoryGiB));
@@ -3073,7 +3182,7 @@ function runViewerWorker() {
 
     function resolveResidency(command,plan) {
         const {origin,batches,archived=[]}=command.residency??{};
-        const evicted=[], parts=new Map();
+        const evicted=[], parts=new Map(), refreshed=new Map();
         let bytes=0;
         // The window reports buffers actually present in the displayed scene.
         // Batches posted just before a camera change can still be in transit.
@@ -3082,14 +3191,22 @@ function runViewerWorker() {
             batches.every(id=>batchCatalog.get(id)?.axis===plan.axis);
         const keep=new Set([...(batches??[]),...archived]);
         for(const id of batchCatalog.keys())if(!keep.has(id))batchCatalog.delete(id);
-        if(!valid)return {incremental:false,bytes,parts,evicted};
+        if(!valid)return {incremental:false,bytes,parts,evicted,refreshed};
         for(const id of batches)bytes+=batchCatalog.get(id).bytes;
+        for(const id of batches){
+            const batch=batchCatalog.get(id), stamp=invalidated.get(batch.path);
+            if(!stamp||batch.stamp===stamp)continue;
+            evicted.push(id);bytes-=batch.bytes;
+            const current=refreshed.get(batch.path);
+            if(current)for(const pair of batch.requested.parts)current.parts.set(...pair);
+            else refreshed.set(batch.path,{...batch.requested,refresh:true,parts:new Map(batch.requested.parts)});
+        }
         if(bytes>residencyLimit*.94 && command.camera.frustum) {
             const inView=planner.projectPerspective(command.camera);
             for(const id of batches) {
                 if(bytes<=residencyLimit*.84)break;
                 const batch=batchCatalog.get(id);
-                if(inView(...batch.bounds))continue;
+                if(evicted.includes(id)||inView(...batch.bounds))continue;
                 bytes-=batch.bytes;evicted.push(id);
             }
         }
@@ -3106,7 +3223,7 @@ function runViewerWorker() {
             if(covered){bytes-=batch.bytes;evicted.push(id);}
         }
         plan.origin=origin;
-        return {incremental:true,bytes,parts,evicted};
+        return {incremental:true,bytes,parts,evicted,refreshed};
     }
 
     function recordBatch(batch,group,plan,bytes) {
@@ -3123,7 +3240,40 @@ function runViewerWorker() {
                 bounds[a+3]=Math.max(bounds[a+3],partBounds[i*6+a+3]+plan.origin[a]);
             }
         }
-        return {axis:plan.axis,bytes,bounds,parts};
+        const loaded=new Set(parts.map(([key])=>key));
+        const replay={...group,parts:new Map([...group.parts].filter(([,part])=>loaded.has(geometryKey(part.objectId,part.partId))))};
+        return {axis:plan.axis,bytes,bounds,parts,path:group.path,stamp:group.stamp,requested:replay};
+    }
+
+    let stampCursor=0, checkingStamps=false;
+    async function checkGeometry(batches){
+        if(!remote||partial||checkingStamps||!batches?.length)return;
+        const shown=batches.map(id=>batchCatalog.get(id)).filter(batch=>batch?.stamp);
+        const paths=[...new Set(shown.map(batch=>batch.path))];
+        if(!paths.length)return;
+        const start=stampCursor%paths.length, selected=paths.concat(paths.slice(0,start)).slice(start,start+128);
+        stampCursor=start+selected.length;
+        checkingStamps=true;
+        try {
+            const headers={"X-PlantaMinima-Session":remote.session};
+            const response=await fetch(remote.base+"geometry-stamps",{method:"POST",headers,body:selected.join("\n"),
+                signal:AbortSignal.timeout(10000),mode:"same-origin",redirect:"error"});
+            if(!response.ok)return;
+            const {stamps}=await response.json();
+            const changed=new Set();
+            for(const batch of shown){
+                const stamp=stamps?.[batch.path];
+                if(!stamp||stamp===batch.stamp)continue;
+                changed.add(batch.path);invalidated.set(batch.path,stamp);
+                const node=cache.get(batch.path);
+                if(node&&node.stamp!==stamp){
+                    cacheBytes-=node.bytes+node.records.size*150;
+                    cache.delete(batch.path);
+                }
+                nodeReads.get(batch.path)?.controller.abort();
+            }
+            if(changed.size)send({type:"geometry-changed", count:changed.size});
+        } finally { checkingStamps=false; }
     }
 
     async function readRemote(url, refresh = false, signal) {
@@ -3290,8 +3440,9 @@ function runViewerWorker() {
         };
         const path="attribute-index-"+(parseInt(hash[0],16)%8);
         const textPath=(hash,shard)=>"attribute-text-"+(parseInt(hash[0],16)%4)+"-"+shard;
+        const exactPath=(hash,shard)=>"attribute-exact-"+(parseInt(hash[0],16)%4)+"-"+shard;
         const reads=(hash,text)=>!hash?[]:text?[0,1,2,3].map(shard=>get(textPath(hash,shard))):
-            [get("attribute-membership-"+parseInt(hash[0],16)%4)];
+            [get("attribute-membership-"+parseInt(hash[0],16)%4),...[0,1,2,3].map(shard=>get(exactPath(hash,shard)))];
         for(const identity of [field,alternate]){
             const pending=pendingMembership.get(identity);
             if(pending)await pending.catch(()=>{});
@@ -3314,7 +3465,7 @@ function runViewerWorker() {
         let size=0,capped=false,wrote=false,reused=0,membershipChanges=0;
         const saveMembership=(id,value,changed)=>{
             const stamp=stamps.groups[id];
-            const shard=hint?.text?id%4:0;
+            const shard=id%4;
             if(!stamp||membershipBytes[shard]+value.length+80>4*1024*1024-1024)return;
             membershipBytes[shard]+=value.length+80;
             memberships[id]=[stamp,value];
@@ -3361,11 +3512,9 @@ function runViewerWorker() {
                     const writes=[];
                     if(!capped&&wrote)writes.push(publish(path,{key:hash},groups));
                     if(membershipChanges){
-                        if(hint?.text){
-                            const shards=[{},{},{},{}];
-                            for(const [id,entry] of Object.entries(memberships))shards[id%4][id]=entry;
-                            shards.forEach((contents,i)=>writes.push(publish(textPath(field,i),{field},contents)));
-                        }else writes.push(publish("attribute-membership-"+parseInt(field[0],16)%4,{field},memberships));
+                        const shards=[{},{},{},{}], shardPath=hint?.text?textPath:exactPath;
+                        for(const [id,entry] of Object.entries(memberships))shards[id%4][id]=entry;
+                        shards.forEach((contents,i)=>writes.push(publish(shardPath(field,i),{field},contents)));
                     }
                     await Promise.all(writes);
                 })().finally(()=>{if(pendingMembership.get(field)===work)pendingMembership.delete(field);});
@@ -3702,7 +3851,7 @@ function runViewerWorker() {
                 const close = command.close;
                 const opening = partial;
                 const plan = meshes.plan(projection, command.camera, command.pixels, detail, close?.id, allowObject, opening ? 0 : coverage, command.clip,0,command.aspects,command.minimumPixels);
-                if (opening) plan.groups = plan.groups.slice(0, 12);
+                if (opening) plan.groups = plan.groups.slice(0, projection.catalog.count>=128000?18:12);
                 const retained=resolveResidency(command,plan);
                 const upgrades = close && allowObject(close.id) ? meshes.closeGroups(projection, close.id, memoryGiB,command.aspects) : [];
                 const neighbors = !opening && command.progressive ?
@@ -3715,37 +3864,48 @@ function runViewerWorker() {
                     const containsTarget=close&&[...group.parts.values()].some(part=>part.objectId===close.id);
                     (containsTarget?target:cache.has(group.path)?resident:missing).push(group);
                 }
-                const primary = target.concat(resident,missing), order = [];
-                // Reserve the first lanes for the target and base together. A
-                // slow surrounding node must not block the first target batch.
-                if(upgrades.length)order.push(upgrades[0]);
-                let focusCursor=upgrades.length?1:0, nearCursor=0;
+                // Give the equipment its own lanes. Sharing an in-flight node
+                // still lets a surrounding batch join the same read.
+                const focusFiles=new Set(upgrades.map(group=>group.path));
+                const splitFocus=focusFiles.size>1&&command.workers>1;
+                const targetPass=splitFocus?upgrades.concat(target):[];
+                const expectedFocus=new Set();
+                for(const group of upgrades.concat(target))for(const part of group.parts.values())
+                    if(part.objectId===close?.id)expectedFocus.add(geometryKey(part.objectId,part.partId));
+                const primary = (splitFocus?[]:target).concat(resident,missing), order = [...retained.refreshed.values()];
+                if(!splitFocus&&upgrades.length)order.push(upgrades[0]);
+                let nearCursor=0;
                 for (let i=0; i<primary.length; i++) {
                     order.push(primary[i]);
-                    if (i%2===0 && focusCursor<upgrades.length) order.push(upgrades[focusCursor++]);
                     if (i>=5 && i%4===1 && nearCursor<neighbors.length) order.push(neighbors[nearCursor++]);
                 }
-                order.push(...upgrades.slice(focusCursor),...neighbors.slice(nearCursor));
+                order.push(...neighbors.slice(nearCursor));
                 const active = () => command === latestScene;
                 const status = { planned: plan.parts, eligible: plan.eligible, procedural: plan.procedural,
                     proceduralPlanned: plan.proceduralPlanned, proceduralParts: 0, proceduralTriangles: 0,
                     proceduralDeferred: 0, proceduralOmitted: 0, proceduralReused: 0, firstProcedural: null,
-                    groups: order.length, completed: 0, parts: 0, triangles: 0, omitted: 0,
+                    groups: order.length+targetPass.length, completed: 0, parts: 0, triangles: 0, omitted: 0,
                     errors: 0, hits: 0, bytes: 0, first: null, refinedMeshes: 0, refinedProcedurals: 0, additionalNodes: 0, additionalParts: 0, focusedParts: 0, focusedTriangles: 0,
-                    close: close ?? null, detail, firstDetail:null, neighborParts:0, backgroundParts:0, backgroundTriangles:0,
+                    close: close ?? null, detail, firstDetail:null, focusExpected:expectedFocus.size, focusElapsed:null, neighborParts:0, backgroundParts:0, backgroundTriangles:0,
                     incremental:retained.incremental,reusedParts:retained.parts.size,newParts:0,uploadedBytes:0 };
                 const deferred = new Map(), pendingNodes = new Map(), focusedReady=new Set();
+                const completedFocus=new Set();
                 let residentBytes=retained.bytes, backgroundStopped=false;
                 for(const quality of retained.parts.values()){
                     status.parts++;status.triangles+=quality.triangles;
                     if(quality.procedural){status.proceduralParts++;status.proceduralTriangles+=quality.triangles;}
                 }
+                status.refreshNodes=retained.refreshed.size;status.refreshErrors=0;
                 send({ type:"scene-start",request:command.request,origin:plan.origin,evicted:retained.evicted,...status });
 
                 function markFocus(group,key,triangles) {
                     if((group.upgrade==="focus"||close&&key.startsWith(close.id+"/"))&&!focusedReady.has(key)){
                         focusedReady.add(key);status.focusedParts++;status.focusedTriangles+=triangles;
                         status.firstDetail??=performance.now()-start;
+                    }
+                    if(expectedFocus.has(key)&&(group.upgrade==="focus"||!focusFiles.size)){
+                        completedFocus.add(key);
+                        if(completedFocus.size===expectedFocus.size)status.focusElapsed??=performance.now()-start;
                     }
                 }
 
@@ -3799,7 +3959,7 @@ function runViewerWorker() {
                     } else if(group.upgrade==="focus"){
                         status.focusedParts+=batch.parts;status.focusedTriangles+=indices.length/3;
                     }
-                    if (status.first === null) status.first = performance.now() - start;
+                    if (status.first === null) {status.first = performance.now() - start;status.firstNode=group.path;}
                     status.parts += batch.parts;
                     status.triangles += indices.length / 3;
                     const refining=stage!=="base"||!!group.upgrade;
@@ -3832,7 +3992,7 @@ function runViewerWorker() {
                     }
                 }
 
-                async function loadGroups(groups, stage = "base") {
+                async function loadGroups(groups, stage = "base", lanes=command.workers) {
                     let cursor = 0;
                     async function lane() {
                         while (active() && !backgroundStopped && cursor < groups.length) {
@@ -3851,10 +4011,11 @@ function runViewerWorker() {
                                 if (!active()) return;
                                 status.hits += Number(hit);
                                 if (!hit) status.bytes += node.compressed;
-                                group=missingParts(group);
+                                group={...missingParts(group),stamp:node.stamp};
                                 if(!group.parts.size){status.completed++;continue;}
                                 batch = reader.pack(node, group, plan);
                                 reportOmissions(batch, group);
+                                if(group.refresh&&batch.omitted)status.refreshErrors++;
                                 if (batch.deferred?.size) {
                                     if (stage==="base") deferred.set(group.path, batch.deferred);
                                     status.proceduralDeferred += batch.deferred.size;
@@ -3866,6 +4027,7 @@ function runViewerWorker() {
                             } catch (error) {
                                 if (!active()) return;
                                 status.errors++;
+                                if(group.refresh)status.refreshErrors++;
                                 status.omitted += group.parts.size;
                                 if (group.procedural) status.proceduralOmitted += group.parts.size;
                                 status.lastError = `${group.path} · ${error.message}`;
@@ -3875,10 +4037,19 @@ function runViewerWorker() {
                             if (stage==="background") await pause(0);
                         }
                     }
-                    await Promise.all(Array.from({ length: Math.min(command.workers, groups.length) }, lane));
+                    await Promise.all(Array.from({ length: Math.min(lanes, groups.length) }, lane));
                 }
 
-                await loadGroups(order);
+                const focusLanes=targetPass.length?Math.min(targetPass.length,Math.max(1,command.workers-1),2):0;
+                const finishFocus=()=>{
+                    if(expectedFocus.size&&focusedReady.size>=expectedFocus.size)status.focusElapsed??=performance.now()-start;
+                };
+                const focusJob=loadGroups(targetPass,"base",focusLanes).then(()=>{
+                    if(splitFocus)finishFocus();
+                });
+                if(command.workers===1)await focusJob;
+                await Promise.all([focusJob,loadGroups(order,"base",Math.max(1,command.workers-focusLanes))]);
+                finishFocus();
                 if (!active()) continue;
                 const base = { elapsed: performance.now() - start, parts: status.parts,
                     proceduralParts: status.proceduralParts, bytes: status.bytes };
@@ -3917,7 +4088,7 @@ function runViewerWorker() {
                                 remainingCurves -= batch.indices.length / 3;
                                 status.proceduralDeferred -= job.parts.size - batch.deferred.size;
                             }
-                            emit(batch, job, "resident");
+                            emit(batch, {...job,stamp:node.stamp}, "resident");
                         } catch (error) {
                             status.lastError = `${job.path} · ${error.message}`;
                             status.omitted += job.parts.size;
@@ -3953,7 +4124,7 @@ function runViewerWorker() {
                 await loadGroups(extra, "extra");
                 if (!active()) continue;
                 const foregroundElapsed=performance.now()-start;
-                const backgroundPending=command.progressive&&residentBytes<residencyLimit;
+                const backgroundPending=command.progressive&&!status.refreshErrors&&residentBytes<residencyLimit;
                 send({ type:"scene-end", request:command.request, elapsed:foregroundElapsed, base,...status,backgroundPending });
                 if(publishCatalog){
                     setTimeout(publishCatalog,250);
@@ -4002,14 +4173,14 @@ function runViewerWorker() {
         return heights[Math.floor(heights.length * .25)] ?? catalog.extent[3 - axis];
     }
 
-    function announce(view, start, viewport,stamp,indexCache=false) {
+    function announce(view, start, viewport,stamp,indexCache=false,indexPhases) {
         projection = view;
         const {catalog}=view;
         uidBuckets = null;
         partial = false;
         send({ type: "ready", aspects:[...catalog.aspects], objects: catalog.count, parts: catalog.parts, procedural: catalog.procedural,
             frame: projection.frame, ground: estimateGround(projection, viewport), axis: projection.axis, extent: Array.from(catalog.extent),
-            geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache });
+            geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache,indexPhases });
     }
 
     function sendView(type, request, view, extra = {}) {
@@ -4101,15 +4272,16 @@ function runViewerWorker() {
                         catch(error){if(delay===delays.at(-1))throw error;}
                     }
                 }
-                const projected=planner.buildProjection(result.catalog);
-                announce(projected,start,command,readStamp);
+                const projectionStart=performance.now(), projected=planner.buildProjection(result.catalog);
+                announce(projected,start,command,readStamp,false,{...result.stats,projectionMs:performance.now()-projectionStart});
                 if(file&&command.retainGeometry&&!command.video&&readStamp&&memoryGiB>=4){
+                    if(previewPayload?.size<=16*1024*1024)fetch(previewFile,{method:"PUT",headers:{...headers,"X-PlantaMinima-Index":readStamp},
+                        mode:"same-origin",redirect:"error",body:previewPayload}).catch(()=>{});
                     publishCatalog=async()=>{
                         try {
                             const payload=indexCache.encode(projected);
                             const put=(address,body)=>fetch(address,{method:"PUT",headers:{...headers,"X-PlantaMinima-Index":readStamp},
                                 mode:"same-origin",redirect:"error",body});
-                            if(previewPayload?.size<=16*1024*1024)await put(previewFile,previewPayload);
                             if(payload){
                                 const saved=compressed?await new Response(payload.stream().pipeThrough(new CompressionStream("gzip"))).blob():payload;
                                 const response=await put(file,saved);
@@ -4118,6 +4290,8 @@ function runViewerWorker() {
                         }catch{send({type:"index-saved",saved:false});}
                     };
                 }
+            } else if(command.type==="check-geometry"){
+                await checkGeometry(command.batches).catch(()=>{});
             } else if(command.type==="clear-derived"&&remote){
                 await procedurals.clearPersistent(remote.base.split("/").at(-2)+"/").catch(()=>{});
             } else if (command.type === "node-response") {
@@ -4142,11 +4316,42 @@ function runViewerWorker() {
                 sendView("view", command.request, planner.visible(projection, command.camera, command.pixels, undefined, allowObject));
             } else if(command.type==="review-spatial"&&projection&&!partial){
                 const {catalog,axis}=projection, world=[0,axis,3-axis], values=[];
+                const curveNodes=new Map();
+                let curveParts=0;
                 for(const id of command.ids.slice(0,65536)){
                     if(!Number.isInteger(id)||id<0||id>=catalog.count)continue;
                     const chunk=catalog.chunks[id>>>16], slot=id&65535, at=slot*6, box=chunk.bounds;
-                    values.push([id,[...world.map(i=>box[at+i]),...world.map(i=>box[at+i+3]),!!(chunk.flags[slot]&2)]]);
+                    const bounds=[...world.map(i=>box[at+i]),...world.map(i=>box[at+i+3]),!!(chunk.flags[slot]&2)];
+                    values.push([id,bounds]);
+                    if(!bounds[6]||curveParts>=1536)continue;
+                    const uid=chunk.uid.subarray(slot*4,slot*4+4);
+                    catalog.geometryParts(id,(row,part)=>{
+                        if(!(row[part+6]>>>31)||curveParts>=1536)return;
+                        const path=`proceduralnodes/${row[part+2]}.bytes`, partId=row[part];
+                        let entries=curveNodes.get(path);
+                        if(!entries){
+                            if(curveNodes.size>=24&&!cache.has(path))return;
+                            entries=[];curveNodes.set(path,entries);
+                        }
+                        entries.push({id:partId,key:meshes.key(...uid,partId),bounds});
+                        curveParts++;
+                    });
                 }
+                const nodes=[...curveNodes], signal=AbortSignal.timeout(6500);
+                let cursor=0;
+                const lane=async()=>{
+                    for(;cursor<nodes.length&&!signal.aborted;){
+                        const [path,entries]=nodes[cursor++];
+                        try {
+                            const {node}=await loadNode(path,procedurals,signal);
+                            for(const entry of entries)try {
+                                const record=node.records.get(entry.key), line=record&&procedurals.centerline(node,record,axis);
+                                if(line)(entry.bounds[7]??=[]).push([entry.id,line]);
+                            } catch { /* The planar reveal remains available for this shape. */ }
+                        } catch { /* Date assignment is independent of precise shape metadata. */ }
+                    }
+                };
+                await Promise.all(Array.from({length:Math.min(3,nodes.length)},lane));
                 send({type:"review-spatial-result",ticket:command.ticket,values});
             } else if (command.type === "review-native-parts" && projection && !partial) {
                 const rows=[];
@@ -4635,6 +4840,7 @@ uniform vec4 heightMap;
 uniform vec4 style;
 uniform float opacity, styleWeight;
 uniform vec3 revealPlane;
+uniform vec3 revealOrigin, revealU, revealV;
 uniform bool neutral;
 uniform highp sampler2DArray materialTextures;
 out vec4 pixel;
@@ -4646,6 +4852,15 @@ void main() {
     }
     if (useClip && (any(lessThan(surface,clipMin)) || any(greaterThan(surface,clipMax)))) discard;
     if(revealPlane.x>0.&&(surface[int(revealPlane.x)-1]-revealPlane.y)*revealPlane.z>0.)discard;
+    if(revealPlane.x<0.){
+        vec3 delta=surface-revealOrigin;
+        float along=dot(delta,revealU);
+        if(revealPlane.x==-2.){
+            along=atan(along,-dot(delta,revealV));
+            if(along<-.00001)along+=6.28318530718;
+        }
+        if((along-revealPlane.y)*revealPlane.z>0.)discard;
+    }
     vec3 face = cross(dFdx(surface), dFdy(surface));
     float faceLength = dot(face,face);
     vec3 n = faceLength > 1e-30 ? face*inversesqrt(faceLength) : vec3(0.,0.,1.);
@@ -4687,7 +4902,8 @@ void main() {
     pixel = vec4(base * (textureMode==1&&!highlight?1.:min(1.,illumination)), material.a*opacity);
 }`);
         const uniform = name => gl.getUniformLocation(program, name);
-        view = { pan: uniform("pan"), right: uniform("right"), up: uniform("up"), eye: uniform("eye"),
+        view = { revealOrigin:uniform("revealOrigin"),revealU:uniform("revealU"),revealV:uniform("revealV"),
+            pan: uniform("pan"), right: uniform("right"), up: uniform("up"), eye: uniform("eye"),
             projection: uniform("projection"), parallel:uniform("parallel"), depthRange: uniform("depthRange"), highlight: uniform("highlight"), emphasis: uniform("emphasis"), drawLines: uniform("drawLines"),
             highlightColor: uniform("highlightColor"), tintSelection: uniform("tintSelection"), lineViewport: uniform("lineViewport"), useClip: uniform("useClip"),
             lightDirection:uniform("lightDirection"),lightEye:uniform("lightEye"),ambientLight:uniform("ambientLight"),hasNormals:uniform("hasNormals"),
@@ -4769,7 +4985,9 @@ void main(){
             float nz=texelFetch(sceneDepth,q,0).r;
             if(z==1.&&nz==1.)continue;
             vec3 color=texelFetch(sceneColor,q,0).rgb;
-            float strength=1.;
+            // Soften the outside pixel of thin silhouettes. The contour
+            // inside the surface keeps its material tone and full contrast.
+            float strength=z==1.?.7:1.;
             if(z<1.&&nz<1.){
                 float nd=linearDepth(nz);
                 float colorEdge=smoothstep(.08,.22,length(center.rgb-color));
@@ -4856,17 +5074,17 @@ void main(){
         }
     }
 
-    function evict(ids) {
+    function evict(ids,scene=visible) {
         if(!ids?.length)return;
         const drop=new Set(ids);
-        visible.opaqueCount=0;
-        visible.batches=visible.batches.filter(batch=>{
-            if(drop.has(batch.batchId)){visible.bytes-=batch.resource.bytes;release(batch.resource);return false;}
-            visible.opaqueCount+=batch.opaque;return true;
+        scene.opaqueCount=0;
+        scene.batches=scene.batches.filter(batch=>{
+            if(drop.has(batch.batchId)){scene.bytes-=batch.resource.bytes;release(batch.resource);return false;}
+            scene.opaqueCount+=batch.opaque;return true;
         });
-        visible.upgradedParts.clear();
-        for(const batch of visible.batches)if(batch.replaces)replaceParts(visible,batch);
-        for(const batch of visible.batches) updateRanges(batch,visible);
+        scene.upgradedParts.clear();
+        for(const batch of scene.batches)if(batch.replaces)replaceParts(scene,batch);
+        for(const batch of scene.batches) updateRanges(batch,scene);
     }
 
     const batchIds=scene=>scene.batches.flatMap(batch=>batch.batchId==null?[]:[batch.batchId]);
@@ -4928,9 +5146,20 @@ void main(){
         visible = newScene(origin);
     }
 
-    function begin(origin, retain = false, evicted) {
+    function begin(origin, retain = false, evicted, replaceNodes=false) {
         discardStaging();
-        if (retain && visible.generation===generation && visible.origin.every((value,i)=>value===origin[i])) { evict(evicted); return; }
+        if (retain && visible.generation===generation && visible.origin.every((value,i)=>value===origin[i])) {
+            if(replaceNodes){
+                staging=newScene(origin);
+                staging.bytes=visible.bytes;
+                staging.batches=visible.batches.map(batch=>{
+                    batch.resource.references++;
+                    return {...batch};
+                });
+                evict(evicted,staging);
+            }else evict(evicted);
+            return;
+        }
         if (visible.batches.length) staging = newScene(origin);
         else visible = newScene(origin);
     }
@@ -5008,12 +5237,13 @@ void main(){
                 (replacement && replacement!==batch.resource) || shownAspects?.has(batch.aspects?.[i]??0) ||
                 (partMask&&partMask.defaultVisible===!!partMask.exceptions.get(id)?.has(batch.partIds?.[i]));
             const highlighted = !!marksSelection && selected.has(id) && (!selectedParts?.has(id) || selectedParts.get(id).has(batch.partIds[i])), material = styles.get(id);
+            const centerline=material?.[7]?.get(batch.partIds?.[i]);
             if (!hidden && !highlighted && !material) continue;
             if (hidden) (batch.hiddenParts ??= new Set()).add(i);
             const start = i ? batch.partEnds[i - 1] : 0;
             const last = batch.ranges.at(-1);
-            if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material) last[1] = batch.partEnds[i];
-            else batch.ranges.push([start, batch.partEnds[i], hidden, highlighted, material]);
+            if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material&&last[5]===centerline) last[1] = batch.partEnds[i];
+            else batch.ranges.push([start, batch.partEnds[i], hidden, highlighted, material,centerline]);
         }
     }
 
@@ -5065,7 +5295,7 @@ void main(){
             else hi=middle;
         }
         for (let i=lo;i<ranges.length;i++) {
-            const [start, stop, hidden, highlighted, material]=ranges[i];
+            const [start, stop, hidden, highlighted, material,centerline]=ranges[i];
             if (start >= end) break;
             if (drawBase && start > first) gl.drawElements(gl.TRIANGLES, start - first, gl.UNSIGNED_INT, first * 4);
             const from = Math.max(start, first);
@@ -5077,7 +5307,13 @@ void main(){
                 if (material) {
                     gl.uniform4f(view.style,material[0],material[1],material[2],material[3]);
                     gl.uniform1f(view.styleWeight,material[5]??1);
-                    if(material[6]){
+                    if(centerline){
+                        const {first,center,u,v,angle,length,t,reverse}=centerline;
+                        gl.uniform3fv(view.revealOrigin,(center??first).map((value,i)=>value-raster.origin[i]));
+                        gl.uniform3fv(view.revealU,u);
+                        if(v)gl.uniform3fv(view.revealV,v);
+                        gl.uniform3f(view.revealPlane,angle?-2:-1,(angle??length)*(reverse?1-t:t),reverse?-1:1);
+                    }else if(material[6]){
                         const [axis,cut,sign]=material[6];
                         gl.uniform3f(view.revealPlane,axis+1,cut-raster.origin[axis],sign);
                     }
@@ -5132,6 +5368,29 @@ void main(){
         const scale=parallel?1:depth+depthRadius;
         return Math.abs(center(axes.right))<=scale*horizontal+extent(axes.right) &&
             Math.abs(center(axes.up))<=scale*vertical+extent(axes.up);
+    }
+
+    function drawTransparentParts(batches,forward,cutoff){
+        const parts=[];
+        let examined=0;
+        for(const batch of batches){
+            for(let i=batch.partEnds.length-1;i>=0&&batch.partEnds[i]>batch.opaque;i--){
+                if(++examined>192)return false;
+                if(batch.hiddenParts?.has(i)||cutoff?.(batch.partBounds,i*6))continue;
+                const at=i*6,b=batch.partBounds;
+                const depth=forward[0]*(b[at]+b[at+3])+forward[1]*(b[at+1]+b[at+4])+forward[2]*(b[at+2]+b[at+5]);
+                parts.push({batch,depth,start:i?batch.partEnds[i-1]:0,end:batch.partEnds[i]});
+                if(parts.length>96)return false;
+            }
+        }
+        parts.sort((a,b)=>b.depth-a.depth||a.start-b.start);
+        for(let i=0;i<parts.length;i++){
+            const {batch,start}=parts[i];
+            let end=parts[i].end;
+            while(parts[i+1]?.batch===batch&&parts[i+1].start===end)end=parts[++i].end;
+            drawRange(batch,start,end,true);
+        }
+        return true;
     }
 
     function draw(camera, angles, viewport, options, groundLevel, focusDepth = Infinity, viewFar = 0, lines, immediate = false) {
@@ -5204,15 +5463,19 @@ void main(){
                 if(options.transparency||fades||emphasis){
                     gl.enable(gl.BLEND);
                     gl.depthMask(false);
-                    const depth=batch=>{
-                        const b=batch.bounds;
-                        return b?forward.reduce((sum,value,i)=>sum+value*(b[i]+b[i+3]),0):0;
-                    };
-                    const blended=inFrame.filter(batch=>(options.transparency&&batch.count>batch.opaque)||
-                        ((fades||emphasis)&&batch.opaque)).map(batch=>({batch,depth:depth(batch)})).sort((a,b)=>b.depth-a.depth);
-                    for(const {batch} of blended){
-                        if(fades||emphasis)drawRange(batch,0,batch.opaque,true,cutoff,true);
-                        if(options.transparency)drawRange(batch,batch.opaque,batch.count,true,cutoff);
+                    if(!fades&&!emphasis&&options.transparency&&drawTransparentParts(inFrame,forward,cutoff)){
+                        gl.disable(gl.BLEND);gl.depthMask(true);
+                    }else{
+                        const depth=batch=>{
+                            const b=batch.bounds;
+                            return b?forward.reduce((sum,value,i)=>sum+value*(b[i]+b[i+3]),0):0;
+                        };
+                        const blended=inFrame.filter(batch=>(options.transparency&&batch.count>batch.opaque)||
+                            ((fades||emphasis)&&batch.opaque)).map(batch=>({batch,depth:depth(batch)})).sort((a,b)=>b.depth-a.depth);
+                        for(const {batch} of blended){
+                            if(fades||emphasis)drawRange(batch,0,batch.opaque,true,cutoff,true);
+                            if(options.transparency)drawRange(batch,batch.opaque,batch.count,true,cutoff);
+                        }
                     }
                 }
             }
@@ -6350,7 +6613,9 @@ function nativeViewPose(row,appearance){
     return {camera:{x,y:z,z:y,span:2*halfHeight*4/3,width:800,height:600,parallel:!!projection},angles:{yaw:normalizeYaw(yaw),pitch},
         nativeParallel:!!projection};
 }
-function readNativeTour(poses,states){
+const nativeTimingColumns=["ID","Pausa (s)","Transición (s)"];
+
+function readNativeTour(poses,states,timing){
     if(!poses[1]||poses.length>129||states[0]?.join("|")!=="ID|Bloque|Datos")throw new Error("El recorrido original no tiene un estado válido.");
     const blocks=new Map(), order=new Set(), ids=new Set(), name=poses[1][0].trim();
     if(!name||name.length>256)throw new Error("Nombre de recorrido no válido.");
@@ -6361,6 +6626,15 @@ function readNativeTour(poses,states){
         const parts=blocks.get(id);
         if(parts.has(n))throw new Error("Bloque nativo duplicado.");
         parts.set(n,value);
+    }
+    const times=new Map();
+    if(timing?.length){
+        if(timing[0].join("|")!==nativeTimingColumns.join("|")||timing.length!==poses.length)throw new Error("La hoja de tiempos del recorrido no es válida.");
+        for(const [id,hold,transition] of timing.slice(1)){
+            if(!blocks.has(id)||times.has(id)||[hold,transition].some(value=>value==null||String(value).trim()===""||!Number.isFinite(+value)||+value<0||+value>120))
+                throw new Error("Una vista tiene tiempos no válidos.");
+            times.set(id,{hold:+hold,transition:+transition});
+        }
     }
     const views=poses.slice(1).map(row=>{
         const [tour,n,title,,,,,,,,,,id]=row;
@@ -6379,7 +6653,7 @@ function readNativeTour(poses,states){
         };
         const view={...state,...nativeViewPose(row,appearance),name:title.trim(),hold:2,transition:3,selection:group(picks).map(([uid])=>uid),
             selectionParts:group(picks),partVisibility:{defaultVisible:state.defaultVisible,exceptions:group(exceptions)},hidden:[],isolated:null,
-            nativeState:chunks.map((_,i)=>parts.get(i+1))};
+            nativeState:chunks.map((_,i)=>parts.get(i+1)),...times.get(id)};
         delete view.picks;delete view.exceptions;
         return {n:+n,view};
     }).sort((a,b)=>a.n-b.n).map(item=>item.view);
@@ -6484,7 +6758,8 @@ async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
         if(bytes.length>12*1024*1024)throw new Error("La vista supera 12 MiB de estado intercambiable.");
         for(let at=0;at<bytes.length;at+=9000)states.push([id,at/9000+1,btoa(String.fromCharCode(...bytes.subarray(at,at+9000)))]);
     }
-    return xmlWorkbook([["Recorrido",poses],["Estado",states]]);
+    const times=views.map(({hold,transition},i)=>["v"+(i+1),hold??2,transition??3]);
+    return xmlWorkbook([["Recorrido",poses],["Estado",states],["Tiempos", [nativeTimingColumns,...times]]]);
 }
 
 async function exportNativeReviewTour(name,views,readParts,aspectNames,model){
@@ -6568,8 +6843,8 @@ function readTourState(parts) {
 }
 
 async function importReviewTour(file) {
-    const [poses, states, native] = await workbookRows(file,["Recorrido","Estado Web","Estado"]);
-    if(nativeTourColumns.every((label,i)=>poses[0]?.[i]===label))return readNativeTour(poses,native);
+    const [poses, states, native,timing] = await workbookRows(file,["Recorrido","Estado Web","Estado","Tiempos"]);
+    if(nativeTourColumns.every((label,i)=>poses[0]?.[i]===label))return readNativeTour(poses,native,timing);
     if (!poses?.[0] || !states?.[0] || tourColumns.some((name,i)=>poses[0][i]!==name) ||
         states[0][0]!=="ID" || states[0][1]!=="Bloque" || states[0][2]!=="Estado Web 1") {
         throw new Error("Elegí un recorrido exportado desde Planta Mínima Web.");
@@ -6684,14 +6959,38 @@ function dateValue(source) {
     return date.getUTCFullYear()===year&&date.getUTCMonth()===month-1&&date.getUTCDate()===day?result:NaN;
 }
 function timelineOrder(tasks,previous,date,geometry,eye){
-    const changes=[];
+    const changes=[], endpoints=new Map(), directions=new Map();
+    const pointKey=point=>point.map(value=>Math.round(value/.04)).join("/");
+    const distanceTo=point=>eye?point.reduce((sum,value,i)=>sum+(eye[i]-value)**2,0):Infinity;
     for(const [id,task] of tasks)if(timelineColor(task,previous)!==timelineColor(task,date)){
         const box=geometry?.get(id);
-        const distance=box&&eye?eye.reduce((sum,value,i)=>sum+(value-(box[i]+box[i+3])*.5)**2,0):Infinity;
-        changes.push({id,distance});
+        const line=box?.[7]?.length===1?box[7][0][1]:null;
+        const item={id,distance:box?distanceTo(box.slice(0,3).map((value,i)=>(value+box[i+3])*.5)):Infinity,line};
+        changes.push(item);
+        if(line)for(const reverse of [false,true]){
+            const key=pointKey(reverse?line.end:line.first);
+            if(!endpoints.has(key))endpoints.set(key,[]);
+            endpoints.get(key).push({item,reverse});
+        }
     }
     changes.sort((a,b)=>a.distance-b.distance||a.id-b.id);
-    return new Map(changes.map(({id},rank)=>[id,changes.length>1?.72*rank/(changes.length-1):0]));
+    const result=new Map();
+    for(const start of changes){
+        if(result.has(start.id))continue;
+        const queue=[{item:start,reverse:!!start.line&&distanceTo(start.line.end)<distanceTo(start.line.first)}];
+        for(let i=0;i<queue.length;i++){
+            const {item,reverse}=queue[i];
+            if(result.has(item.id))continue;
+            result.set(item.id,changes.length>1?.72*result.size/(changes.length-1):0);
+            if(!item.line)continue;
+            directions.set(item.id,reverse);
+            const key=pointKey(reverse?item.line.first:item.line.end);
+            const connected=endpoints.get(key);
+            if(connected){endpoints.delete(key);queue.push(...connected);}
+        }
+    }
+    result.directions=directions;
+    return result;
 }
 function timelineSnapshot(tasks, options, date, previous=date, mix=1, order){
     const colors=new Map(), base=options.undated instanceof Set?options.undated:new Set(options.undated??[]);
@@ -6714,6 +7013,11 @@ function timelineSnapshot(tasks, options, date, previous=date, mix=1, order){
                     const forward=(options.eye?.[axis]??box[axis])<=.5*(box[axis]+box[axis+3]);
                     const cut=forward?box[axis]+dimensions[axis]*opacity:box[axis+3]-dimensions[axis]*opacity;
                     color[4]=1;color[5]=1;color[6]=[axis,cut,forward?1:-1];
+                    if(box[7]?.length){
+                        const distance=point=>options.eye?point.reduce((sum,value,i)=>sum+(value-options.eye[i])**2,0):0;
+                        color[7]=new Map(box[7].map(([part,line])=>[part,{...line,t:opacity,
+                            reverse:order?.directions?.get(id)??distance(line.end)<distance(line.first)}]));
+                    }
                 }
             }
             colors.set(id,color);
@@ -7066,6 +7370,7 @@ function createReviewTools(host) {
             transition=requestAnimationFrame(draw);
         }).catch(error=>host.notify(error.message));
     }
+    let lastVideo;
     function videoSettings(title, timelineOptions) {
         screen(title);
         const sizes=document.createElement("select");
@@ -7102,11 +7407,12 @@ function createReviewTools(host) {
             if(timelineOptions&&(!Number.isFinite(start.valueAsNumber)||!(end.valueAsNumber>=start.valueAsNumber)))throw new Error("Revisá el intervalo de fechas.");
             const fps=Math.round(Math.max(10,Math.min(60,+fpsInput.value||24))),
                 w=2*Math.round(Math.max(320,Math.min(1920,+width.value||800))/2), h=2*Math.round(Math.max(240,Math.min(1080,+height.value||600))/2);
-            recording=new AbortController();busy=true;generate.disabled=true;cancel.hidden=false;
+            recording=new AbortController();lastVideo=null;busy=true;generate.disabled=true;cancel.hidden=false;
             const started=performance.now();
             const progress=info=>{
                 if(typeof info==="string"){message(info);return;}
                 const elapsed=Math.max(.01,(performance.now()-started)/1000);
+                if(info.encodeMs!=null)lastVideo={...info,elapsedMs:elapsed*1000};
                 const when=time=>time<60?`${Math.ceil(time)} s`:`${Math.floor(time/60)} min ${Math.ceil(time%60)} s`;
                 message(`${info.frame}/${info.total} fotogramas · ${when(elapsed)} transcurridos · faltan ${when((info.total/info.frame-1)*elapsed)}`);
             };
@@ -7349,7 +7655,7 @@ function createReviewTools(host) {
         setSelectionBox: value=>{selectionBox=value;lineCache=null;}, cancel:()=>{mode=measureStart=null;host.target(false);changed();},
         clipUI:cutting,measure:measurement,paint:painting,labelAdd:()=>arm("label"),labelList:labels,labelStyle,saveView,views,tours,play,video,stop,
         timeline,timelineVideo,quantities,neutral:()=>neutralCustom,format:()=>data.format, status:()=>({clip,measures:measures.length,labels:data.labels.length,views:workingViews().length,tours:data.tours.length,activeTour:data.activeTour,playing:!!transition,
-            painted:paints.size,styled:styling.size,temporal:temporal.size,recording:busy}) };
+            painted:paints.size,styled:styling.size,temporal:temporal.size,recording:busy,lastVideo}) };
 }
 
 function reviewStyleTransition(from,to){
@@ -7580,11 +7886,12 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const worker=new Worker(url);URL.revokeObjectURL(url);
     const cancelled=()=>{if(signal.aborted)throw new DOMException("Exportación cancelada.","AbortError");};
     let waiting, next=0, baseOrigin, origin, encoder;
-    let totalBytes=0;
+    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0;
     const maxBytes=Math.min(400,Math.max(128,(navigator.deviceMemory||4)*55))*1024*1024;
     const collected=new Set(), best=new Map();
 
     function append(batch) {
+        if(overflow)return;
         let start=0;
         const keys=[],bytes=batch.vertices.byteLength+batch.indices.byteLength+batch.colors.byteLength+(batch.normals?.byteLength??0)+
             batch.partEnds.byteLength+batch.objectIds.byteLength+(batch.partIds?.byteLength??0)+batch.partBounds.byteLength+(batch.aspects?.byteLength??0);
@@ -7602,7 +7909,10 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         }
         if(!entry.kept)return;
         totalBytes+=bytes;
-        if(totalBytes>maxBytes)throw new Error("El recorrido supera la memoria reservada para preparar sus vistas.");
+        if(totalBytes>maxBytes){
+            overflow=true;collected.clear();best.clear();
+            return;
+        }
         collected.add(entry);baseOrigin??=origin;
     }
     function combine() {
@@ -7654,11 +7964,12 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
 
     try {
         encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality});
+        const indexStart=performance.now();
         progress("Preparando el índice para el video…");
         const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,
             quiet:true,video:true,...viewport,pixels:5},"ready");
+        const indexMs=performance.now()-indexStart;
         const prepared=[];
-        const preparedScenes=new Set();
         const cache=new Map();
         const identity=async values=>{
             const missing=[...new Set(values.filter(uid=>!cache.has(uid)))];
@@ -7669,31 +7980,54 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             return values.map(uid=>cache.get(uid));
         };
         for(const [index,view] of views.entries()){
-            cancelled();progress(`Preparando vista ${index+1}/${views.length}…`);
+            cancelled();
             const camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true), angles=view.angles;
             const fov=view.appearance?.fov??60, frustum=sceneFrustum(camera,angles,viewport,fov,model.frame);
             const disabled=new Set((model.aspects??[]).filter(([,name])=>!(view.appearance?.aspects?.[name]??(view.appearance?.aspectMode==="all"||view.appearance?.aspectMode!=="named"&&nativeDefaultAspects(name)))).map(([id])=>id));
             const minimumPixels=view.appearance?.minimumPixels??defaultWebPreferences.minimumPixels;
             const sceneKey=JSON.stringify([camera,angles,fov,[...disabled],minimumPixels]);
-            if(!preparedScenes.has(sceneKey)){
-                const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,
-                    aspects:disabled,minimumPixels},"scene-end");
-                if(!done.parts && done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
-                if(!done.errors)preparedScenes.add(sceneKey);
-            }
             const resolve=async values=>(await identity(values)).filter(id=>id!=null);
             const styles=[...(view.styling??[]),...(view.paints??[])];
             const parts=async entries=>{const ids=await identity(entries.map(([uid])=>uid));
                 return new Map(entries.flatMap(([,parts],i)=>ids[i]==null?[]:[[ids[i],new Set(parts)]]));};
             const colors=await identity(styles.map(([uid])=>uid));
-            prepared.push({...view,camera,disabled,paint:new Map(styles.flatMap(([,value],i)=>colors[i]==null?[]:[[colors[i],value]])),
+            prepared.push({...view,camera,disabled,sceneKey,frustum,minimumPixels,paint:new Map(styles.flatMap(([,value],i)=>colors[i]==null?[]:[[colors[i],value]])),
                 hide:new Set(await resolve(view.hidden??[])),only:view.isolated?new Set(await resolve(view.isolated)):null,
                 pick:new Set(await resolve(view.selection??[])), parts:await parts(view.selectionParts??[]),
                 partMask:view.partVisibility?{defaultVisible:view.partVisibility.defaultVisible,exceptions:await parts(view.partVisibility.exceptions)}:null, lines:view.selectionBounds && (!view.appearance?.selectionMode || view.appearance?.selectionMode==="box")
                     ?boxSegments(view.selectionBounds,[240,33,40],4):undefined});
         }
-        if(!baseOrigin)throw new Error("El recorrido no contiene geometría visible.");
-        worker.terminate();combine();
+        let until=-1, signature;
+        async function prepareSegment(first){
+            const start=performance.now();
+            // Reserve the next viewpoint in every segment that has a transition.
+            let last=Math.min(first+3,prepared.length-1);
+            const minimum=Math.min(first+1,prepared.length-1);
+            for(;;){
+                const segment=prepared.slice(first,last+1), scenes=new Map(segment.map(view=>[view.sceneKey,view]));
+                const key=JSON.stringify([...scenes.keys()].sort());
+                if(signature===key){until=last<prepared.length-1?last-1:last;return false;}
+                progress(`Preparando vistas ${first+1}–${last+1} de ${prepared.length}…`);
+                baseOrigin=null;totalBytes=0;overflow=false;
+                collected.clear();best.clear();
+                for(const {camera,frustum,disabled,minimumPixels} of scenes.values()){
+                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,
+                        aspects:disabled,minimumPixels},"scene-end");
+                    if(overflow)break;
+                    if(!done.parts&&done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
+                }
+                if(overflow){
+                    if(last<=minimum)throw new Error("Dos vistas consecutivas exceden la memoria disponible para su transición.");
+                    last=minimum;
+                    continue;
+                }
+                if(!baseOrigin)throw new Error("El tramo no contiene geometría visible.");
+                combine();
+                until=last<prepared.length-1?last-1:last;signature=key;
+                preparationMs+=performance.now()-start;
+                return true;
+            }
+        }
         let index=0, elapsed=0, active, reportAt=0, date, previousDate, dateFrame=0, colors, lastStatic, tiled, order, staticCopy;
         const fadeFrames=Math.ceil(timelineFadeSeconds*fps);
         const endFade=timeline?.smooth?Math.min(frameCount-1,fadeFrames):0;
@@ -7701,6 +8035,8 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             cancelled();
             let view=prepared[index], nextView=prepared[index+1], t=n/fps-elapsed;
             while(nextView && t>=view.hold+view.transition){elapsed+=view.hold+view.transition;view=nextView;nextView=prepared[++index+1];t=n/fps-elapsed;}
+            if(index>until&&await prepareSegment(index)){active=lastStatic=null;}
+            const drawStart=performance.now();
             if(active!==view){active=view;tiled=[...view.paint.values()].some(color=>color[3]>0);colors=nextView?reviewStyleTransition(view.paint,nextView.paint):null;renderer.setStyles(view.paint,view.neutralCustom);renderer.setClip(view.clip);renderer.select(view.pick,view.parts);renderer.partVisibility(view.partMask);renderer.aspects(view.disabled);
                 renderer.visibility(view.hide,view.only);renderer.emphasize(view.emphasis);renderer.selectionStyle(view.appearance?.selectionMode);}
             const blend=nextView&&t>view.hold?Math.min(1,(t-view.hold)/Math.max(.001,view.transition)):0;
@@ -7763,14 +8099,19 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 g.fillStyle="#f2f5fa";g.fillRect(10,10,g.measureText(text).width+16,30);
                 g.fillStyle="#182434";g.fillText(text,18,15);
             }
+            drawMs+=performance.now()-drawStart;
+            const encodeStart=performance.now();
             await encoder.encode(target,n);
+            encodeMs+=performance.now()-encodeStart;
             if(n%8===0){
                 if(performance.now()-reportAt>=1000){reportAt=performance.now();progress({frame:n+1,total:frameCount});}
                 await new Promise(resolve=>setTimeout(resolve,0));
             }
         }
-        progress({frame:frameCount,total:frameCount});
-        return await encoder.finish();
+        const flushStart=performance.now();
+        const result=await encoder.finish();
+        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart});
+        return result;
     } finally {
         signal.removeEventListener("abort",onAbort);worker.terminate();
         encoder?.close();renderer.clear();
@@ -7803,7 +8144,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const walkMetersPerSecond=5.6;
     const rifle=$("walkRifle"),flash=$("walkFlash");
     let recoilAnimation,flashAnimation,lastShot=-Infinity;
-    let queueStarted=0,firstDrawing,openingStarted=0,openingSummary;
+    let queueStarted=0,firstDrawing,openingStarted=0,openingSummary,previewCoveragePending=false;
     let refreshTimer, refreshWorker, refreshingModel=false, modelStamp;
     let sceneInbox=[],sceneInboxAt=0,sceneInboxFrame=0,sceneUploadMs=4;
     let reviewSerial=0, reviewRequests=new Map(), projectExtent, activeModelFile, appearanceHidden=new Set();
@@ -8005,7 +8346,10 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         try {
             const update=await poll();
             if(origin!==source)return;
-            if(update.stamp===modelStamp)return;
+            if(update.stamp===modelStamp){
+                if(state==="ready"&&meshMode)worker?.postMessage({type:"check-geometry",batches:renderer?.residency()?.batches});
+                return;
+            }
             refreshingModel=true;updateLoadingIndicator();
             const next=refreshWorker=startWorker();
             const remote={...endpoint,stamp:update.stamp};
@@ -8048,6 +8392,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         discardSceneMessages();
         clearTimeout(refreshTimer);refreshWorker?.terminate();refreshWorker=null;refreshReject?.();refreshReject=null;
         refreshingModel=false;modelStamp=null;
+        previewCoveragePending=false;
         clearTimeout(cameraSaveTimer);saveLastCamera();restoredCamera=null;
         clearTimeout(viewTimer);
         viewTimer = null;
@@ -8140,7 +8485,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 if(firstDrawing){
                     coverageRevision++;
                     queueView(0);
-                }
+                }else previewCoveragePending=true;
                 return;
             }
             $("startupTitle").hidden = true;
@@ -8161,12 +8506,13 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             $("startupTitle").hidden = true;
             stopStartupLogo();
             const canKeep = (moved||message.updated) && camera;
-            index = { objects: message.objects, parts: message.parts, geometryParts: message.geometryParts, elapsed: message.elapsed,indexCache:message.indexCache,stamp:message.stamp };
+            index = { objects: message.objects, parts: message.parts, geometryParts: message.geometryParts, elapsed: message.elapsed,indexCache:message.indexCache,stamp:message.stamp,phases:message.indexPhases };
             modelStamp=message.stamp;
             if(source?.remote&&modelStamp){source.remote.stamp=modelStamp;watchModel();}
             state = "ready";
             coverageRevision++;
             preview3d = false;
+            previewCoveragePending=false;
             $("findObject").disabled = $("searchUid").disabled = false;
             frame = message.frame;
             aspectNames=new Map(message.aspects);updateAspects(preferences.current,true);
@@ -8226,6 +8572,9 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             filterPending = false;
         } else if (message.type.startsWith("review-")) {
             settleReview(message);
+        } else if(message.type==="geometry-changed"){
+            coverageRevision++;
+            queueView(0);
         } else if(message.type==="prefetch-state"){
             prefetchLoading=message.active;
             updateLoadingIndicator();
@@ -8235,16 +8584,21 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             if (message.type === "scene-start") {
                 scenePlan.origin = message.origin;
                 scenePlan.incremental = message.incremental;
-                renderer.begin(message.origin, message.incremental, message.evicted);
+                scenePlan.refreshing=!!message.refreshNodes;
+                renderer.begin(message.origin, message.incremental, message.evicted,scenePlan.refreshing);
                 setMeshPhase(message.incremental ? "updating" : "loading");
             }
             else if (message.type === "scene-batch") {
-                if (renderer.add(message.batch, message.upgrade, message.early, message.batchId)) {
+                if (renderer.add(message.batch, message.upgrade, message.early&&!scenePlan?.refreshing, message.batchId)) {
                     firstDrawing ??= { ms: performance.now() - openingStarted, beforeIndex: state === "loading" };
-                    redraw();
+                    if(preview3d&&previewCoveragePending){
+                        previewCoveragePending=false;
+                        coverageRevision++;
+                        queueView(0);
+                    }else redraw();
                 }
             } else if (message.type === "scene-base") {
-                if (!scenePlan?.preserveDetail) {
+                if (!scenePlan?.preserveDetail&&!scenePlan?.refreshing) {
                     presentScene(message);
                     redraw();
                 }
@@ -8253,7 +8607,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 telemetry = { ...telemetry, ...message, type:"scene-end" };
                 setMeshPhase("done",!message.backgroundDone);
             } else if (message.type === "scene-end") {
-                if (!scenePlan?.incremental && scenePlan?.preserveDetail && message.errors) {
+                if (message.refreshErrors||!scenePlan?.incremental&&scenePlan?.preserveDetail&&message.errors) {
                     renderer.discardStaging();
                     scenePlan = displayedPlan;
                 } else {

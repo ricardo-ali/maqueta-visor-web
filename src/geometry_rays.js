@@ -1,4 +1,23 @@
 function createGeometryRays() {
+    function partTree(boxes) {
+        const order=Array.from({length:boxes.length/6},(_,i)=>i);
+        function split(parts){
+            const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
+            for(const part of parts)for(let axis=0;axis<3;axis++){
+                const at=part*6+axis;
+                bounds[axis]=Math.min(bounds[axis],boxes[at]);
+                bounds[axis+3]=Math.max(bounds[axis+3],boxes[at+3]);
+            }
+            if(parts.length<=12)return {bounds,parts};
+            let axis=0;
+            for(let i=1;i<3;i++)if(bounds[i+3]-bounds[i]>bounds[axis+3]-bounds[axis])axis=i;
+            parts.sort((a,b)=>boxes[a*6+axis]+boxes[a*6+axis+3]-boxes[b*6+axis]-boxes[b*6+axis+3]);
+            const mid=parts.length>>>1;
+            return {bounds,left:split(parts.slice(0,mid)),right:split(parts.slice(mid))};
+        }
+        return order.length>=64?split(order):null;
+    }
+
     function collectBounds(vertices, boxes, offset, first, end) {
         let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
         for (let p = first; p < end; p += 3) {
@@ -107,15 +126,29 @@ function createGeometryRays() {
         const candidates = [];
         for (const batch of batches) {
             if(batch.bounds && entryDistance(batch.bounds,0,start,ray.direction,inverse)>=maximum)continue;
-            let first = 0;
-            for (let i = 0; i < batch.partEnds.length; i++) {
+            const addPart=i=>{
                 const end = batch.partEnds[i];
-                if (opaqueOnly && end > batch.opaque) break;
-                if (batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6)) { first = end; continue; }
+                if (opaqueOnly && end > batch.opaque || batch.hiddenParts?.has(i)||raster?.cutoff?.(batch.partBounds,i*6))return;
                 const entry = entryDistance(batch.partBounds, i * 6, start, ray.direction, inverse);
-                if (entry < maximum) candidates.push({ batch, first, end, entry, part: i });
-                first = end;
+                if (entry < maximum) candidates.push({ batch, first:i?batch.partEnds[i-1]:0, end, entry, part: i });
+            };
+            if(batch.resource){
+                const resource=batch.resource;
+                if(resource.partTree===undefined)resource.partTree=partTree(batch.partBounds);
+                if(resource.partTree){
+                    const parts=[];
+                    const visit=node=>{
+                        if(entryDistance(node.bounds,0,start,ray.direction,inverse)>=maximum)return;
+                        if(node.parts)parts.push(...node.parts);
+                        else {visit(node.left);visit(node.right);}
+                    };
+                    visit(resource.partTree);
+                    parts.sort((a,b)=>a-b);
+                    for(const i of parts)addPart(i);
+                    continue;
+                }
             }
+            for(let i=0;i<batch.partEnds.length&&(!opaqueOnly||batch.partEnds[i]<=batch.opaque);i++)addPart(i);
         }
         candidates.sort((a, b) => a.entry - b.entry);
         let best = maximum;

@@ -59,16 +59,26 @@ function createModelCore() {
     }
 
     class StreamReader {
-        constructor(reader) {
+        constructor(reader, lookahead) {
             this.reader = reader;
+            this.lookahead = lookahead;
+            this.reading = null;
+            this.waitMs = 0;
             this.chunk = new Uint8Array(0);
             this.offset = 0;
             this.consumed = 0;
         }
         async available() {
             while (this.offset === this.chunk.length) {
-                const { value, done } = await this.reader.read();
+                const start=performance.now();
+                const { value, done } = await (this.reading??this.reader.read());
+                this.waitMs+=performance.now()-start;
                 if (done) return false;
+                if(this.lookahead){
+                    this.reading=this.reader.read();
+                    // Cancellation also covers a prefetch the consumer never needs.
+                    this.reading.catch(()=>{});
+                }
                 this.chunk = value;
                 this.offset = 0;
             }
@@ -137,9 +147,9 @@ function createModelCore() {
         return n - history;
     }
 
-    async function decodeFrame(stream, onBlock, limit = maxDecoded) {
+    async function decodeFrame(stream, onBlock, limit = maxDecoded, lookahead=false) {
         const reader = stream.getReader();
-        const input = new StreamReader(reader);
+        const input = new StreamReader(reader,lookahead);
         try {
             if (uint(await input.take(4)) !== 0x184d2204) fail("El archivo no contiene una trama LZ4 compatible.");
             const descriptor = await input.take(2);
@@ -184,7 +194,7 @@ function createModelCore() {
             if (hash && uint(await input.take(4)) !== hash.value()) fail("El contenido LZ4 no pasa la comprobación de integridad.");
             if (expected !== null && total !== expected) fail("La longitud del índice difiere de la declarada.");
             if (await input.available()) fail("La trama LZ4 contiene bytes adicionales.");
-            return { bytes: input.consumed, decoded: total, blocks };
+            return { bytes: input.consumed, decoded: total, blocks, waitMs:input.waitMs };
         } finally {
             try { await reader.cancel(); } finally { reader.releaseLock(); }
         }
@@ -376,6 +386,9 @@ function createModelCore() {
             this.size = new Float64Array(3);
             this.uid = new Uint32Array(4);
             this.partIds = new Set();
+            this.firstPartId = -1;
+            this.partCount = 0;
+            this.objectFlags = 0;
             this.nodes = catalog.geometryRows ? new Uint32Array(32) : null;
             this.counts = catalog.geometryRows ? new Uint32Array(32) : null;
             this.proceduralNode = new Uint32Array(1);
@@ -429,11 +442,11 @@ function createModelCore() {
                     if ((key & 7) !== 2 || flags) fail("Referencia de geometría inválida.");
                     flags = field === 20 ? 1 : 2;
                     if (flags === 1 && this.nodes) {
-                        this.counts.fill(0);
-                        coarsest = coarsestTriangles(message.child(), this.nodes, this.counts);
-                        if (coarsest >= 0) {
+                        const levels = coarsestTriangles(message.child(), this.nodes, this.counts);
+                        if (levels >= 0) {
+                            coarsest = levels & 31;
+                            finest = levels >>> 5;
                             triangles = this.counts[coarsest];
-                            finest = this.counts.findIndex(count => count > 0);
                         }
                     } else {
                         this.proceduralNode[0] = 0;
@@ -442,8 +455,10 @@ function createModelCore() {
                     }
                 } else message.skip(key & 7);
             }
-            if (!box || partId > 0x7fffffff || this.partIds.has(partId)) fail("Parte incompleta o duplicada.");
-            this.partIds.add(partId);
+            if (!box || partId > 0x7fffffff || partId===this.firstPartId || this.partCount>1&&this.partIds.has(partId))
+                fail("Parte incompleta o duplicada.");
+            if(this.partCount++===0)this.firstPartId=partId;
+            else this.partIds.add(partId);
             if (coarsest >= 0) {
                 const ceiling = Math.max(triangles, Math.min(8192, Math.max(256, triangles * 8)));
                 let base = coarsest;
@@ -456,16 +471,18 @@ function createModelCore() {
             } else if (flags === 2 && this.nodes) {
                 this.catalog.addProcedural(partId, color, this.proceduralNode[0], triangles, this.minimum, this.size, aspect);
             }
-            return { triangles, flags };
+            this.objectFlags|=flags;
+            return triangles;
         }
         object(data, start, end) {
             const geometryStart = this.catalog.geometryCount;
             this.bounds.fill(Infinity, 0, 3);
             this.bounds.fill(-Infinity, 3);
             this.uid.fill(0);
-            this.partIds.clear();
+            if(this.partCount>1)this.partIds.clear();
+            this.partCount=this.objectFlags=0;
+            this.firstPartId=-1;
             const message = new Message(data, start, end);
-            let flags = 0;
             let triangles = 0;
             let identified = false;
             while (message.p < end) {
@@ -476,14 +493,12 @@ function createModelCore() {
                     identified = true;
                     readUid(message.child(), this.uid);
                 } else if (field === 2) {
-                    if ((key & 7) !== 2 || this.partIds.size === 2_000_000) fail("Partes del objeto fuera de límite.");
-                    const part = this.part(message.child());
-                    flags |= part.flags;
-                    triangles += part.triangles;
+                    if ((key & 7) !== 2 || this.partCount === 2_000_000) fail("Partes del objeto fuera de límite.");
+                    triangles += this.part(message.child());
                 } else message.skip(key & 7);
             }
-            if (!identified || !this.partIds.size) fail("Objeto sin UID o sin partes en octree.");
-            this.catalog.add(this.bounds, this.uid, this.partIds.size, triangles, flags, geometryStart);
+            if (!identified || !this.partCount) fail("Objeto sin UID o sin partes en octree.");
+            this.catalog.add(this.bounds, this.uid, this.partCount, triangles, this.objectFlags, geometryStart);
         }
         feed(chunk) {
             let bytes = chunk;
@@ -597,6 +612,7 @@ function createModelCore() {
         let triangles = 0;
         let levels = 0;
         let coarsest = -1;
+        let finest = -1;
         while (message.p < message.end) {
             const key = message.key();
             if (key >>> 3 === 10) {
@@ -615,12 +631,13 @@ function createModelCore() {
                         if (node > 0x7fffffff) fail("Identificador de nodo fuera de rango.");
                     } else reference.skip(tag & 7);
                 }
+                if(nodes)counts[levels-1]=count??0;
                 if (count) {
                     triangles = count;
                     coarsest = levels - 1;
                     if (nodes) {
                         nodes[coarsest] = node;
-                        counts[coarsest] = count;
+                        if(finest<0)finest=coarsest;
                     }
                 }
             } else if (proceduralNode && key === 88) {
@@ -629,27 +646,30 @@ function createModelCore() {
                 proceduralNode[0] = node;
             } else message.skip(key & 7);
         }
-        return nodes ? coarsest : triangles;
+        return nodes ? (coarsest<0?-1:coarsest|(finest<<5)) : triangles;
     }
 
     async function readModel(stream, { progress = () => {}, preview = () => {}, retainGeometry = false, extendedPreview = false } = {}) {
         const catalog = new Catalog(retainGeometry);
         const parser = new OctreeParser(catalog);
         let nextPreview = 24000;
-        let parseMs = 0;
+        let parseMs = 0, previewMs=0;
+        const startRead=performance.now();
         const stats = await decodeFrame(stream, (chunk, consumed, decoded, blocks) => {
             const start = performance.now();
             parser.feed(chunk);
             parseMs += performance.now() - start;
             if (catalog.count >= nextPreview) {
                 const continued=nextPreview!==24000;
-                nextPreview=extendedPreview&&!continued?320000:Infinity;
+                nextPreview=extendedPreview&&!continued?128000:Infinity;
+                const start=performance.now();
                 preview(catalog.sample(2600),catalog.count,retainGeometry?catalog:null,continued);
+                previewMs+=performance.now()-start;
             }
             if (blocks % 16 === 0) progress({ consumed, decoded, objects: catalog.count });
-        });
+        },maxDecoded,extendedPreview);
         parser.finish();
-        return { catalog, stats: { ...stats, parseMs } };
+        return { catalog, stats: { ...stats, parseMs, previewMs, decodeMs:Math.max(0,performance.now()-startRead-stats.waitMs-parseMs-previewMs) } };
     }
 
     return { Catalog, OctreeParser, Message, readUid, readPoint, XxHash32, checksum, decodeFrame, readModel };

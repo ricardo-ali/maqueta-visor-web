@@ -96,6 +96,7 @@ uniform vec4 heightMap;
 uniform vec4 style;
 uniform float opacity, styleWeight;
 uniform vec3 revealPlane;
+uniform vec3 revealOrigin, revealU, revealV;
 uniform bool neutral;
 uniform highp sampler2DArray materialTextures;
 out vec4 pixel;
@@ -107,6 +108,15 @@ void main() {
     }
     if (useClip && (any(lessThan(surface,clipMin)) || any(greaterThan(surface,clipMax)))) discard;
     if(revealPlane.x>0.&&(surface[int(revealPlane.x)-1]-revealPlane.y)*revealPlane.z>0.)discard;
+    if(revealPlane.x<0.){
+        vec3 delta=surface-revealOrigin;
+        float along=dot(delta,revealU);
+        if(revealPlane.x==-2.){
+            along=atan(along,-dot(delta,revealV));
+            if(along<-.00001)along+=6.28318530718;
+        }
+        if((along-revealPlane.y)*revealPlane.z>0.)discard;
+    }
     vec3 face = cross(dFdx(surface), dFdy(surface));
     float faceLength = dot(face,face);
     vec3 n = faceLength > 1e-30 ? face*inversesqrt(faceLength) : vec3(0.,0.,1.);
@@ -148,7 +158,8 @@ void main() {
     pixel = vec4(base * (textureMode==1&&!highlight?1.:min(1.,illumination)), material.a*opacity);
 }`);
         const uniform = name => gl.getUniformLocation(program, name);
-        view = { pan: uniform("pan"), right: uniform("right"), up: uniform("up"), eye: uniform("eye"),
+        view = { revealOrigin:uniform("revealOrigin"),revealU:uniform("revealU"),revealV:uniform("revealV"),
+            pan: uniform("pan"), right: uniform("right"), up: uniform("up"), eye: uniform("eye"),
             projection: uniform("projection"), parallel:uniform("parallel"), depthRange: uniform("depthRange"), highlight: uniform("highlight"), emphasis: uniform("emphasis"), drawLines: uniform("drawLines"),
             highlightColor: uniform("highlightColor"), tintSelection: uniform("tintSelection"), lineViewport: uniform("lineViewport"), useClip: uniform("useClip"),
             lightDirection:uniform("lightDirection"),lightEye:uniform("lightEye"),ambientLight:uniform("ambientLight"),hasNormals:uniform("hasNormals"),
@@ -230,7 +241,9 @@ void main(){
             float nz=texelFetch(sceneDepth,q,0).r;
             if(z==1.&&nz==1.)continue;
             vec3 color=texelFetch(sceneColor,q,0).rgb;
-            float strength=1.;
+            // Soften the outside pixel of thin silhouettes. The contour
+            // inside the surface keeps its material tone and full contrast.
+            float strength=z==1.?.7:1.;
             if(z<1.&&nz<1.){
                 float nd=linearDepth(nz);
                 float colorEdge=smoothstep(.08,.22,length(center.rgb-color));
@@ -317,17 +330,17 @@ void main(){
         }
     }
 
-    function evict(ids) {
+    function evict(ids,scene=visible) {
         if(!ids?.length)return;
         const drop=new Set(ids);
-        visible.opaqueCount=0;
-        visible.batches=visible.batches.filter(batch=>{
-            if(drop.has(batch.batchId)){visible.bytes-=batch.resource.bytes;release(batch.resource);return false;}
-            visible.opaqueCount+=batch.opaque;return true;
+        scene.opaqueCount=0;
+        scene.batches=scene.batches.filter(batch=>{
+            if(drop.has(batch.batchId)){scene.bytes-=batch.resource.bytes;release(batch.resource);return false;}
+            scene.opaqueCount+=batch.opaque;return true;
         });
-        visible.upgradedParts.clear();
-        for(const batch of visible.batches)if(batch.replaces)replaceParts(visible,batch);
-        for(const batch of visible.batches) updateRanges(batch,visible);
+        scene.upgradedParts.clear();
+        for(const batch of scene.batches)if(batch.replaces)replaceParts(scene,batch);
+        for(const batch of scene.batches) updateRanges(batch,scene);
     }
 
     const batchIds=scene=>scene.batches.flatMap(batch=>batch.batchId==null?[]:[batch.batchId]);
@@ -389,9 +402,20 @@ void main(){
         visible = newScene(origin);
     }
 
-    function begin(origin, retain = false, evicted) {
+    function begin(origin, retain = false, evicted, replaceNodes=false) {
         discardStaging();
-        if (retain && visible.generation===generation && visible.origin.every((value,i)=>value===origin[i])) { evict(evicted); return; }
+        if (retain && visible.generation===generation && visible.origin.every((value,i)=>value===origin[i])) {
+            if(replaceNodes){
+                staging=newScene(origin);
+                staging.bytes=visible.bytes;
+                staging.batches=visible.batches.map(batch=>{
+                    batch.resource.references++;
+                    return {...batch};
+                });
+                evict(evicted,staging);
+            }else evict(evicted);
+            return;
+        }
         if (visible.batches.length) staging = newScene(origin);
         else visible = newScene(origin);
     }
@@ -469,12 +493,13 @@ void main(){
                 (replacement && replacement!==batch.resource) || shownAspects?.has(batch.aspects?.[i]??0) ||
                 (partMask&&partMask.defaultVisible===!!partMask.exceptions.get(id)?.has(batch.partIds?.[i]));
             const highlighted = !!marksSelection && selected.has(id) && (!selectedParts?.has(id) || selectedParts.get(id).has(batch.partIds[i])), material = styles.get(id);
+            const centerline=material?.[7]?.get(batch.partIds?.[i]);
             if (!hidden && !highlighted && !material) continue;
             if (hidden) (batch.hiddenParts ??= new Set()).add(i);
             const start = i ? batch.partEnds[i - 1] : 0;
             const last = batch.ranges.at(-1);
-            if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material) last[1] = batch.partEnds[i];
-            else batch.ranges.push([start, batch.partEnds[i], hidden, highlighted, material]);
+            if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material&&last[5]===centerline) last[1] = batch.partEnds[i];
+            else batch.ranges.push([start, batch.partEnds[i], hidden, highlighted, material,centerline]);
         }
     }
 
@@ -526,7 +551,7 @@ void main(){
             else hi=middle;
         }
         for (let i=lo;i<ranges.length;i++) {
-            const [start, stop, hidden, highlighted, material]=ranges[i];
+            const [start, stop, hidden, highlighted, material,centerline]=ranges[i];
             if (start >= end) break;
             if (drawBase && start > first) gl.drawElements(gl.TRIANGLES, start - first, gl.UNSIGNED_INT, first * 4);
             const from = Math.max(start, first);
@@ -538,7 +563,13 @@ void main(){
                 if (material) {
                     gl.uniform4f(view.style,material[0],material[1],material[2],material[3]);
                     gl.uniform1f(view.styleWeight,material[5]??1);
-                    if(material[6]){
+                    if(centerline){
+                        const {first,center,u,v,angle,length,t,reverse}=centerline;
+                        gl.uniform3fv(view.revealOrigin,(center??first).map((value,i)=>value-raster.origin[i]));
+                        gl.uniform3fv(view.revealU,u);
+                        if(v)gl.uniform3fv(view.revealV,v);
+                        gl.uniform3f(view.revealPlane,angle?-2:-1,(angle??length)*(reverse?1-t:t),reverse?-1:1);
+                    }else if(material[6]){
                         const [axis,cut,sign]=material[6];
                         gl.uniform3f(view.revealPlane,axis+1,cut-raster.origin[axis],sign);
                     }
@@ -593,6 +624,29 @@ void main(){
         const scale=parallel?1:depth+depthRadius;
         return Math.abs(center(axes.right))<=scale*horizontal+extent(axes.right) &&
             Math.abs(center(axes.up))<=scale*vertical+extent(axes.up);
+    }
+
+    function drawTransparentParts(batches,forward,cutoff){
+        const parts=[];
+        let examined=0;
+        for(const batch of batches){
+            for(let i=batch.partEnds.length-1;i>=0&&batch.partEnds[i]>batch.opaque;i--){
+                if(++examined>192)return false;
+                if(batch.hiddenParts?.has(i)||cutoff?.(batch.partBounds,i*6))continue;
+                const at=i*6,b=batch.partBounds;
+                const depth=forward[0]*(b[at]+b[at+3])+forward[1]*(b[at+1]+b[at+4])+forward[2]*(b[at+2]+b[at+5]);
+                parts.push({batch,depth,start:i?batch.partEnds[i-1]:0,end:batch.partEnds[i]});
+                if(parts.length>96)return false;
+            }
+        }
+        parts.sort((a,b)=>b.depth-a.depth||a.start-b.start);
+        for(let i=0;i<parts.length;i++){
+            const {batch,start}=parts[i];
+            let end=parts[i].end;
+            while(parts[i+1]?.batch===batch&&parts[i+1].start===end)end=parts[++i].end;
+            drawRange(batch,start,end,true);
+        }
+        return true;
     }
 
     function draw(camera, angles, viewport, options, groundLevel, focusDepth = Infinity, viewFar = 0, lines, immediate = false) {
@@ -665,15 +719,19 @@ void main(){
                 if(options.transparency||fades||emphasis){
                     gl.enable(gl.BLEND);
                     gl.depthMask(false);
-                    const depth=batch=>{
-                        const b=batch.bounds;
-                        return b?forward.reduce((sum,value,i)=>sum+value*(b[i]+b[i+3]),0):0;
-                    };
-                    const blended=inFrame.filter(batch=>(options.transparency&&batch.count>batch.opaque)||
-                        ((fades||emphasis)&&batch.opaque)).map(batch=>({batch,depth:depth(batch)})).sort((a,b)=>b.depth-a.depth);
-                    for(const {batch} of blended){
-                        if(fades||emphasis)drawRange(batch,0,batch.opaque,true,cutoff,true);
-                        if(options.transparency)drawRange(batch,batch.opaque,batch.count,true,cutoff);
+                    if(!fades&&!emphasis&&options.transparency&&drawTransparentParts(inFrame,forward,cutoff)){
+                        gl.disable(gl.BLEND);gl.depthMask(true);
+                    }else{
+                        const depth=batch=>{
+                            const b=batch.bounds;
+                            return b?forward.reduce((sum,value,i)=>sum+value*(b[i]+b[i+3]),0):0;
+                        };
+                        const blended=inFrame.filter(batch=>(options.transparency&&batch.count>batch.opaque)||
+                            ((fades||emphasis)&&batch.opaque)).map(batch=>({batch,depth:depth(batch)})).sort((a,b)=>b.depth-a.depth);
+                        for(const {batch} of blended){
+                            if(fades||emphasis)drawRange(batch,0,batch.opaque,true,cutoff,true);
+                            if(options.transparency)drawRange(batch,batch.opaque,batch.count,true,cutoff);
+                        }
                     }
                 }
             }

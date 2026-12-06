@@ -549,7 +549,26 @@ function createProceduralReader(model, meshes, rays, expansion = 4) {
             omitted, deferred, reused, lastError,rejectedPart };
     }
 
-    return { readNode, pack, attachPersistent, clearPersistent };
+    function centerline(node,record,axis){
+        const commands=commandsOf(node.data,record);
+        if(commands.length!==1)return null;
+        const {kind,position,rotation,values:[a,b,c]}=commands[0];
+        if(![31,32,44].includes(kind))return null;
+        const m=rotationXYZ(rotation), order=[0,axis,3-axis];
+        const u=order.map(i=>m[i*3]), v=order.map(i=>m[i*3+1]);
+        const first=order.map(i=>position[i]);
+        if(kind===44){
+            if(!(a>0&&a<tau&&c>0))return null;
+            const center=first.map((value,i)=>value+v[i]*c);
+            const end=center.map((value,i)=>value+c*(u[i]*Math.sin(a)-v[i]*Math.cos(a)));
+            return {center,u,v,angle:a,first,end};
+        }
+        const length=kind===32?b:c;
+        if(!(length>0))return null;
+        return {first,end:first.map((value,i)=>value+u[i]*length),u,length};
+    }
+
+    return { readNode, pack, attachPersistent, clearPersistent,centerline };
 }
 
 if (typeof module === "object" && module.exports) module.exports = createProceduralReader;

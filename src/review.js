@@ -79,14 +79,38 @@ function dateValue(source) {
     return date.getUTCFullYear()===year&&date.getUTCMonth()===month-1&&date.getUTCDate()===day?result:NaN;
 }
 function timelineOrder(tasks,previous,date,geometry,eye){
-    const changes=[];
+    const changes=[], endpoints=new Map(), directions=new Map();
+    const pointKey=point=>point.map(value=>Math.round(value/.04)).join("/");
+    const distanceTo=point=>eye?point.reduce((sum,value,i)=>sum+(eye[i]-value)**2,0):Infinity;
     for(const [id,task] of tasks)if(timelineColor(task,previous)!==timelineColor(task,date)){
         const box=geometry?.get(id);
-        const distance=box&&eye?eye.reduce((sum,value,i)=>sum+(value-(box[i]+box[i+3])*.5)**2,0):Infinity;
-        changes.push({id,distance});
+        const line=box?.[7]?.length===1?box[7][0][1]:null;
+        const item={id,distance:box?distanceTo(box.slice(0,3).map((value,i)=>(value+box[i+3])*.5)):Infinity,line};
+        changes.push(item);
+        if(line)for(const reverse of [false,true]){
+            const key=pointKey(reverse?line.end:line.first);
+            if(!endpoints.has(key))endpoints.set(key,[]);
+            endpoints.get(key).push({item,reverse});
+        }
     }
     changes.sort((a,b)=>a.distance-b.distance||a.id-b.id);
-    return new Map(changes.map(({id},rank)=>[id,changes.length>1?.72*rank/(changes.length-1):0]));
+    const result=new Map();
+    for(const start of changes){
+        if(result.has(start.id))continue;
+        const queue=[{item:start,reverse:!!start.line&&distanceTo(start.line.end)<distanceTo(start.line.first)}];
+        for(let i=0;i<queue.length;i++){
+            const {item,reverse}=queue[i];
+            if(result.has(item.id))continue;
+            result.set(item.id,changes.length>1?.72*result.size/(changes.length-1):0);
+            if(!item.line)continue;
+            directions.set(item.id,reverse);
+            const key=pointKey(reverse?item.line.first:item.line.end);
+            const connected=endpoints.get(key);
+            if(connected){endpoints.delete(key);queue.push(...connected);}
+        }
+    }
+    result.directions=directions;
+    return result;
 }
 function timelineSnapshot(tasks, options, date, previous=date, mix=1, order){
     const colors=new Map(), base=options.undated instanceof Set?options.undated:new Set(options.undated??[]);
@@ -109,6 +133,11 @@ function timelineSnapshot(tasks, options, date, previous=date, mix=1, order){
                     const forward=(options.eye?.[axis]??box[axis])<=.5*(box[axis]+box[axis+3]);
                     const cut=forward?box[axis]+dimensions[axis]*opacity:box[axis+3]-dimensions[axis]*opacity;
                     color[4]=1;color[5]=1;color[6]=[axis,cut,forward?1:-1];
+                    if(box[7]?.length){
+                        const distance=point=>options.eye?point.reduce((sum,value,i)=>sum+(value-options.eye[i])**2,0):0;
+                        color[7]=new Map(box[7].map(([part,line])=>[part,{...line,t:opacity,
+                            reverse:order?.directions?.get(id)??distance(line.end)<distance(line.first)}]));
+                    }
                 }
             }
             colors.set(id,color);
@@ -461,6 +490,7 @@ function createReviewTools(host) {
             transition=requestAnimationFrame(draw);
         }).catch(error=>host.notify(error.message));
     }
+    let lastVideo;
     function videoSettings(title, timelineOptions) {
         screen(title);
         const sizes=document.createElement("select");
@@ -497,11 +527,12 @@ function createReviewTools(host) {
             if(timelineOptions&&(!Number.isFinite(start.valueAsNumber)||!(end.valueAsNumber>=start.valueAsNumber)))throw new Error("Revisá el intervalo de fechas.");
             const fps=Math.round(Math.max(10,Math.min(60,+fpsInput.value||24))),
                 w=2*Math.round(Math.max(320,Math.min(1920,+width.value||800))/2), h=2*Math.round(Math.max(240,Math.min(1080,+height.value||600))/2);
-            recording=new AbortController();busy=true;generate.disabled=true;cancel.hidden=false;
+            recording=new AbortController();lastVideo=null;busy=true;generate.disabled=true;cancel.hidden=false;
             const started=performance.now();
             const progress=info=>{
                 if(typeof info==="string"){message(info);return;}
                 const elapsed=Math.max(.01,(performance.now()-started)/1000);
+                if(info.encodeMs!=null)lastVideo={...info,elapsedMs:elapsed*1000};
                 const when=time=>time<60?`${Math.ceil(time)} s`:`${Math.floor(time/60)} min ${Math.ceil(time%60)} s`;
                 message(`${info.frame}/${info.total} fotogramas · ${when(elapsed)} transcurridos · faltan ${when((info.total/info.frame-1)*elapsed)}`);
             };
@@ -744,7 +775,7 @@ function createReviewTools(host) {
         setSelectionBox: value=>{selectionBox=value;lineCache=null;}, cancel:()=>{mode=measureStart=null;host.target(false);changed();},
         clipUI:cutting,measure:measurement,paint:painting,labelAdd:()=>arm("label"),labelList:labels,labelStyle,saveView,views,tours,play,video,stop,
         timeline,timelineVideo,quantities,neutral:()=>neutralCustom,format:()=>data.format, status:()=>({clip,measures:measures.length,labels:data.labels.length,views:workingViews().length,tours:data.tours.length,activeTour:data.activeTour,playing:!!transition,
-            painted:paints.size,styled:styling.size,temporal:temporal.size,recording:busy}) };
+            painted:paints.size,styled:styling.size,temporal:temporal.size,recording:busy,lastVideo}) };
 }
 
 function reviewStyleTransition(from,to){

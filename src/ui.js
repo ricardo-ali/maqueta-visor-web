@@ -24,7 +24,7 @@
     const walkMetersPerSecond=5.6;
     const rifle=$("walkRifle"),flash=$("walkFlash");
     let recoilAnimation,flashAnimation,lastShot=-Infinity;
-    let queueStarted=0,firstDrawing,openingStarted=0,openingSummary;
+    let queueStarted=0,firstDrawing,openingStarted=0,openingSummary,previewCoveragePending=false;
     let refreshTimer, refreshWorker, refreshingModel=false, modelStamp;
     let sceneInbox=[],sceneInboxAt=0,sceneInboxFrame=0,sceneUploadMs=4;
     let reviewSerial=0, reviewRequests=new Map(), projectExtent, activeModelFile, appearanceHidden=new Set();
@@ -226,7 +226,10 @@
         try {
             const update=await poll();
             if(origin!==source)return;
-            if(update.stamp===modelStamp)return;
+            if(update.stamp===modelStamp){
+                if(state==="ready"&&meshMode)worker?.postMessage({type:"check-geometry",batches:renderer?.residency()?.batches});
+                return;
+            }
             refreshingModel=true;updateLoadingIndicator();
             const next=refreshWorker=startWorker();
             const remote={...endpoint,stamp:update.stamp};
@@ -269,6 +272,7 @@
         discardSceneMessages();
         clearTimeout(refreshTimer);refreshWorker?.terminate();refreshWorker=null;refreshReject?.();refreshReject=null;
         refreshingModel=false;modelStamp=null;
+        previewCoveragePending=false;
         clearTimeout(cameraSaveTimer);saveLastCamera();restoredCamera=null;
         clearTimeout(viewTimer);
         viewTimer = null;
@@ -361,7 +365,7 @@
                 if(firstDrawing){
                     coverageRevision++;
                     queueView(0);
-                }
+                }else previewCoveragePending=true;
                 return;
             }
             $("startupTitle").hidden = true;
@@ -382,12 +386,13 @@
             $("startupTitle").hidden = true;
             stopStartupLogo();
             const canKeep = (moved||message.updated) && camera;
-            index = { objects: message.objects, parts: message.parts, geometryParts: message.geometryParts, elapsed: message.elapsed,indexCache:message.indexCache,stamp:message.stamp };
+            index = { objects: message.objects, parts: message.parts, geometryParts: message.geometryParts, elapsed: message.elapsed,indexCache:message.indexCache,stamp:message.stamp,phases:message.indexPhases };
             modelStamp=message.stamp;
             if(source?.remote&&modelStamp){source.remote.stamp=modelStamp;watchModel();}
             state = "ready";
             coverageRevision++;
             preview3d = false;
+            previewCoveragePending=false;
             $("findObject").disabled = $("searchUid").disabled = false;
             frame = message.frame;
             aspectNames=new Map(message.aspects);updateAspects(preferences.current,true);
@@ -447,6 +452,9 @@
             filterPending = false;
         } else if (message.type.startsWith("review-")) {
             settleReview(message);
+        } else if(message.type==="geometry-changed"){
+            coverageRevision++;
+            queueView(0);
         } else if(message.type==="prefetch-state"){
             prefetchLoading=message.active;
             updateLoadingIndicator();
@@ -456,16 +464,21 @@
             if (message.type === "scene-start") {
                 scenePlan.origin = message.origin;
                 scenePlan.incremental = message.incremental;
-                renderer.begin(message.origin, message.incremental, message.evicted);
+                scenePlan.refreshing=!!message.refreshNodes;
+                renderer.begin(message.origin, message.incremental, message.evicted,scenePlan.refreshing);
                 setMeshPhase(message.incremental ? "updating" : "loading");
             }
             else if (message.type === "scene-batch") {
-                if (renderer.add(message.batch, message.upgrade, message.early, message.batchId)) {
+                if (renderer.add(message.batch, message.upgrade, message.early&&!scenePlan?.refreshing, message.batchId)) {
                     firstDrawing ??= { ms: performance.now() - openingStarted, beforeIndex: state === "loading" };
-                    redraw();
+                    if(preview3d&&previewCoveragePending){
+                        previewCoveragePending=false;
+                        coverageRevision++;
+                        queueView(0);
+                    }else redraw();
                 }
             } else if (message.type === "scene-base") {
-                if (!scenePlan?.preserveDetail) {
+                if (!scenePlan?.preserveDetail&&!scenePlan?.refreshing) {
                     presentScene(message);
                     redraw();
                 }
@@ -474,7 +487,7 @@
                 telemetry = { ...telemetry, ...message, type:"scene-end" };
                 setMeshPhase("done",!message.backgroundDone);
             } else if (message.type === "scene-end") {
-                if (!scenePlan?.incremental && scenePlan?.preserveDetail && message.errors) {
+                if (message.refreshErrors||!scenePlan?.incremental&&scenePlan?.preserveDetail&&message.errors) {
                     renderer.discardStaging();
                     scenePlan = displayedPlan;
                 } else {

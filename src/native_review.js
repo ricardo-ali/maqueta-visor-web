@@ -152,7 +152,9 @@ function nativeViewPose(row,appearance){
     return {camera:{x,y:z,z:y,span:2*halfHeight*4/3,width:800,height:600,parallel:!!projection},angles:{yaw:normalizeYaw(yaw),pitch},
         nativeParallel:!!projection};
 }
-function readNativeTour(poses,states){
+const nativeTimingColumns=["ID","Pausa (s)","Transición (s)"];
+
+function readNativeTour(poses,states,timing){
     if(!poses[1]||poses.length>129||states[0]?.join("|")!=="ID|Bloque|Datos")throw new Error("El recorrido original no tiene un estado válido.");
     const blocks=new Map(), order=new Set(), ids=new Set(), name=poses[1][0].trim();
     if(!name||name.length>256)throw new Error("Nombre de recorrido no válido.");
@@ -163,6 +165,15 @@ function readNativeTour(poses,states){
         const parts=blocks.get(id);
         if(parts.has(n))throw new Error("Bloque nativo duplicado.");
         parts.set(n,value);
+    }
+    const times=new Map();
+    if(timing?.length){
+        if(timing[0].join("|")!==nativeTimingColumns.join("|")||timing.length!==poses.length)throw new Error("La hoja de tiempos del recorrido no es válida.");
+        for(const [id,hold,transition] of timing.slice(1)){
+            if(!blocks.has(id)||times.has(id)||[hold,transition].some(value=>value==null||String(value).trim()===""||!Number.isFinite(+value)||+value<0||+value>120))
+                throw new Error("Una vista tiene tiempos no válidos.");
+            times.set(id,{hold:+hold,transition:+transition});
+        }
     }
     const views=poses.slice(1).map(row=>{
         const [tour,n,title,,,,,,,,,,id]=row;
@@ -181,7 +192,7 @@ function readNativeTour(poses,states){
         };
         const view={...state,...nativeViewPose(row,appearance),name:title.trim(),hold:2,transition:3,selection:group(picks).map(([uid])=>uid),
             selectionParts:group(picks),partVisibility:{defaultVisible:state.defaultVisible,exceptions:group(exceptions)},hidden:[],isolated:null,
-            nativeState:chunks.map((_,i)=>parts.get(i+1))};
+            nativeState:chunks.map((_,i)=>parts.get(i+1)),...times.get(id)};
         delete view.picks;delete view.exceptions;
         return {n:+n,view};
     }).sort((a,b)=>a.n-b.n).map(item=>item.view);
@@ -286,7 +297,8 @@ async function buildNativeReviewTour(name,views,readParts,aspectNames,model){
         if(bytes.length>12*1024*1024)throw new Error("La vista supera 12 MiB de estado intercambiable.");
         for(let at=0;at<bytes.length;at+=9000)states.push([id,at/9000+1,btoa(String.fromCharCode(...bytes.subarray(at,at+9000)))]);
     }
-    return xmlWorkbook([["Recorrido",poses],["Estado",states]]);
+    const times=views.map(({hold,transition},i)=>["v"+(i+1),hold??2,transition??3]);
+    return xmlWorkbook([["Recorrido",poses],["Estado",states],["Tiempos", [nativeTimingColumns,...times]]]);
 }
 
 async function exportNativeReviewTour(name,views,readParts,aspectNames,model){

@@ -289,7 +289,7 @@ $handler = {
             Reply-Json 200 $summary
             return
         }
-        if ($path -cmatch '^/api/model/([a-f0-9]{64})/(attribute-stamps|attribute-index-[0-7]|attribute-membership-[0-3]|attribute-text-[0-3]-[0-3])$') {
+        if ($path -cmatch '^/api/model/([a-f0-9]{64})/(attribute-stamps|attribute-index-[0-7]|attribute-membership-[0-3]|attribute-(?:text|exact)-[0-3]-[0-3])$') {
             $attributeModel=$Matches[1]; $resource=$Matches[2]; [string]$attributeRoot=''
             if (!$models.TryGetValue($attributeModel,[ref]$attributeRoot)) { Reply-Json 404 @{ error='Maqueta no abierta.' }; return }
             if ($resource -ne 'attribute-stamps') {
@@ -306,6 +306,26 @@ $handler = {
                 if ($item.Name -cmatch '^(\d{1,5})\.bytes$') { $stamps[$Matches[1]]="$($item.Length)-$($item.LastWriteTimeUtc.Ticks)" }
             }
             Reply-Json 200 @{ schema="$($mapping.Length)-$($mapping.LastWriteTimeUtc.Ticks)-$($dictionary.Length)-$($dictionary.LastWriteTimeUtc.Ticks)"; groups=$stamps }
+            return
+        }
+        if ($path -cmatch '^/api/model/([a-f0-9]{64})/geometry-stamps$') {
+            [string]$geometryRoot=''
+            if (!$models.TryGetValue($Matches[1],[ref]$geometryRoot)) { Reply-Json 404 @{ error='Maqueta no abierta.' }; return }
+            if ($request.HttpMethod -cne 'POST' -or $request.ContentLength64 -lt 1 -or $request.ContentLength64 -gt 8192) {
+                Reply-Json 400 @{ error='Consulta de sellos no válida.' }; return
+            }
+            $inputReader=[IO.StreamReader]::new($request.InputStream,[Text.Encoding]::UTF8)
+            try { $paths=$inputReader.ReadToEnd().Split([char]10) } finally { $inputReader.Dispose() }
+            if ($paths.Count -gt 128) { Reply-Json 400 @{ error='Demasiados nodos.' }; return }
+            $stamps=@{}
+            foreach ($nodePath in $paths) {
+                if ($nodePath -cnotmatch '\A(?:lod(?:[0-9]|[12][0-9]|3[01])nodes|proceduralnodes)/[0-9]{1,10}\.bytes\z') {
+                    Reply-Json 400 @{ error='Ruta de nodo no válida.' }; return
+                }
+                $nodeInfo=[IO.FileInfo]::new((Join-Path $geometryRoot $nodePath.Replace('/','\')))
+                $stamps[$nodePath]=if($nodeInfo.Exists){"$($nodeInfo.Length)-$($nodeInfo.LastWriteTimeUtc.Ticks)"}else{''}
+            }
+            Reply-Json 200 @{ stamps=$stamps }
             return
         }
         if ($path -cmatch '^/api/model/([a-f0-9]{64})/(index-stamp|catalog-(?:preview-|gzip-)?v1)$') {

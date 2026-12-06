@@ -47,7 +47,7 @@ function runViewerWorker() {
     let attributeSchema;
     let reviewJob, customDefinitions=[];
     const send = (message, transfer = []) => self.postMessage(message, transfer);
-    const pendingFiles = new Map(), cache = new Map(), nodeReads = new Map();
+    const pendingFiles = new Map(), cache = new Map(), nodeReads = new Map(), invalidated=new Map();
     const memoryGiB = self.navigator?.deviceMemory || 4;
     const cacheLimit = Math.min(224, Math.max(40, memoryGiB * 28)) * 1024 * 1024;
     const expansion = Math.min(8, Math.max(1, memoryGiB));
@@ -62,7 +62,7 @@ function runViewerWorker() {
 
     function resolveResidency(command,plan) {
         const {origin,batches,archived=[]}=command.residency??{};
-        const evicted=[], parts=new Map();
+        const evicted=[], parts=new Map(), refreshed=new Map();
         let bytes=0;
         // The window reports buffers actually present in the displayed scene.
         // Batches posted just before a camera change can still be in transit.
@@ -71,14 +71,22 @@ function runViewerWorker() {
             batches.every(id=>batchCatalog.get(id)?.axis===plan.axis);
         const keep=new Set([...(batches??[]),...archived]);
         for(const id of batchCatalog.keys())if(!keep.has(id))batchCatalog.delete(id);
-        if(!valid)return {incremental:false,bytes,parts,evicted};
+        if(!valid)return {incremental:false,bytes,parts,evicted,refreshed};
         for(const id of batches)bytes+=batchCatalog.get(id).bytes;
+        for(const id of batches){
+            const batch=batchCatalog.get(id), stamp=invalidated.get(batch.path);
+            if(!stamp||batch.stamp===stamp)continue;
+            evicted.push(id);bytes-=batch.bytes;
+            const current=refreshed.get(batch.path);
+            if(current)for(const pair of batch.requested.parts)current.parts.set(...pair);
+            else refreshed.set(batch.path,{...batch.requested,refresh:true,parts:new Map(batch.requested.parts)});
+        }
         if(bytes>residencyLimit*.94 && command.camera.frustum) {
             const inView=planner.projectPerspective(command.camera);
             for(const id of batches) {
                 if(bytes<=residencyLimit*.84)break;
                 const batch=batchCatalog.get(id);
-                if(inView(...batch.bounds))continue;
+                if(evicted.includes(id)||inView(...batch.bounds))continue;
                 bytes-=batch.bytes;evicted.push(id);
             }
         }
@@ -95,7 +103,7 @@ function runViewerWorker() {
             if(covered){bytes-=batch.bytes;evicted.push(id);}
         }
         plan.origin=origin;
-        return {incremental:true,bytes,parts,evicted};
+        return {incremental:true,bytes,parts,evicted,refreshed};
     }
 
     function recordBatch(batch,group,plan,bytes) {
@@ -112,7 +120,40 @@ function runViewerWorker() {
                 bounds[a+3]=Math.max(bounds[a+3],partBounds[i*6+a+3]+plan.origin[a]);
             }
         }
-        return {axis:plan.axis,bytes,bounds,parts};
+        const loaded=new Set(parts.map(([key])=>key));
+        const replay={...group,parts:new Map([...group.parts].filter(([,part])=>loaded.has(geometryKey(part.objectId,part.partId))))};
+        return {axis:plan.axis,bytes,bounds,parts,path:group.path,stamp:group.stamp,requested:replay};
+    }
+
+    let stampCursor=0, checkingStamps=false;
+    async function checkGeometry(batches){
+        if(!remote||partial||checkingStamps||!batches?.length)return;
+        const shown=batches.map(id=>batchCatalog.get(id)).filter(batch=>batch?.stamp);
+        const paths=[...new Set(shown.map(batch=>batch.path))];
+        if(!paths.length)return;
+        const start=stampCursor%paths.length, selected=paths.concat(paths.slice(0,start)).slice(start,start+128);
+        stampCursor=start+selected.length;
+        checkingStamps=true;
+        try {
+            const headers={"X-PlantaMinima-Session":remote.session};
+            const response=await fetch(remote.base+"geometry-stamps",{method:"POST",headers,body:selected.join("\n"),
+                signal:AbortSignal.timeout(10000),mode:"same-origin",redirect:"error"});
+            if(!response.ok)return;
+            const {stamps}=await response.json();
+            const changed=new Set();
+            for(const batch of shown){
+                const stamp=stamps?.[batch.path];
+                if(!stamp||stamp===batch.stamp)continue;
+                changed.add(batch.path);invalidated.set(batch.path,stamp);
+                const node=cache.get(batch.path);
+                if(node&&node.stamp!==stamp){
+                    cacheBytes-=node.bytes+node.records.size*150;
+                    cache.delete(batch.path);
+                }
+                nodeReads.get(batch.path)?.controller.abort();
+            }
+            if(changed.size)send({type:"geometry-changed", count:changed.size});
+        } finally { checkingStamps=false; }
     }
 
     async function readRemote(url, refresh = false, signal) {
@@ -279,8 +320,9 @@ function runViewerWorker() {
         };
         const path="attribute-index-"+(parseInt(hash[0],16)%8);
         const textPath=(hash,shard)=>"attribute-text-"+(parseInt(hash[0],16)%4)+"-"+shard;
+        const exactPath=(hash,shard)=>"attribute-exact-"+(parseInt(hash[0],16)%4)+"-"+shard;
         const reads=(hash,text)=>!hash?[]:text?[0,1,2,3].map(shard=>get(textPath(hash,shard))):
-            [get("attribute-membership-"+parseInt(hash[0],16)%4)];
+            [get("attribute-membership-"+parseInt(hash[0],16)%4),...[0,1,2,3].map(shard=>get(exactPath(hash,shard)))];
         for(const identity of [field,alternate]){
             const pending=pendingMembership.get(identity);
             if(pending)await pending.catch(()=>{});
@@ -303,7 +345,7 @@ function runViewerWorker() {
         let size=0,capped=false,wrote=false,reused=0,membershipChanges=0;
         const saveMembership=(id,value,changed)=>{
             const stamp=stamps.groups[id];
-            const shard=hint?.text?id%4:0;
+            const shard=id%4;
             if(!stamp||membershipBytes[shard]+value.length+80>4*1024*1024-1024)return;
             membershipBytes[shard]+=value.length+80;
             memberships[id]=[stamp,value];
@@ -350,11 +392,9 @@ function runViewerWorker() {
                     const writes=[];
                     if(!capped&&wrote)writes.push(publish(path,{key:hash},groups));
                     if(membershipChanges){
-                        if(hint?.text){
-                            const shards=[{},{},{},{}];
-                            for(const [id,entry] of Object.entries(memberships))shards[id%4][id]=entry;
-                            shards.forEach((contents,i)=>writes.push(publish(textPath(field,i),{field},contents)));
-                        }else writes.push(publish("attribute-membership-"+parseInt(field[0],16)%4,{field},memberships));
+                        const shards=[{},{},{},{}], shardPath=hint?.text?textPath:exactPath;
+                        for(const [id,entry] of Object.entries(memberships))shards[id%4][id]=entry;
+                        shards.forEach((contents,i)=>writes.push(publish(shardPath(field,i),{field},contents)));
                     }
                     await Promise.all(writes);
                 })().finally(()=>{if(pendingMembership.get(field)===work)pendingMembership.delete(field);});
@@ -691,7 +731,7 @@ function runViewerWorker() {
                 const close = command.close;
                 const opening = partial;
                 const plan = meshes.plan(projection, command.camera, command.pixels, detail, close?.id, allowObject, opening ? 0 : coverage, command.clip,0,command.aspects,command.minimumPixels);
-                if (opening) plan.groups = plan.groups.slice(0, 12);
+                if (opening) plan.groups = plan.groups.slice(0, projection.catalog.count>=128000?18:12);
                 const retained=resolveResidency(command,plan);
                 const upgrades = close && allowObject(close.id) ? meshes.closeGroups(projection, close.id, memoryGiB,command.aspects) : [];
                 const neighbors = !opening && command.progressive ?
@@ -704,37 +744,48 @@ function runViewerWorker() {
                     const containsTarget=close&&[...group.parts.values()].some(part=>part.objectId===close.id);
                     (containsTarget?target:cache.has(group.path)?resident:missing).push(group);
                 }
-                const primary = target.concat(resident,missing), order = [];
-                // Reserve the first lanes for the target and base together. A
-                // slow surrounding node must not block the first target batch.
-                if(upgrades.length)order.push(upgrades[0]);
-                let focusCursor=upgrades.length?1:0, nearCursor=0;
+                // Give the equipment its own lanes. Sharing an in-flight node
+                // still lets a surrounding batch join the same read.
+                const focusFiles=new Set(upgrades.map(group=>group.path));
+                const splitFocus=focusFiles.size>1&&command.workers>1;
+                const targetPass=splitFocus?upgrades.concat(target):[];
+                const expectedFocus=new Set();
+                for(const group of upgrades.concat(target))for(const part of group.parts.values())
+                    if(part.objectId===close?.id)expectedFocus.add(geometryKey(part.objectId,part.partId));
+                const primary = (splitFocus?[]:target).concat(resident,missing), order = [...retained.refreshed.values()];
+                if(!splitFocus&&upgrades.length)order.push(upgrades[0]);
+                let nearCursor=0;
                 for (let i=0; i<primary.length; i++) {
                     order.push(primary[i]);
-                    if (i%2===0 && focusCursor<upgrades.length) order.push(upgrades[focusCursor++]);
                     if (i>=5 && i%4===1 && nearCursor<neighbors.length) order.push(neighbors[nearCursor++]);
                 }
-                order.push(...upgrades.slice(focusCursor),...neighbors.slice(nearCursor));
+                order.push(...neighbors.slice(nearCursor));
                 const active = () => command === latestScene;
                 const status = { planned: plan.parts, eligible: plan.eligible, procedural: plan.procedural,
                     proceduralPlanned: plan.proceduralPlanned, proceduralParts: 0, proceduralTriangles: 0,
                     proceduralDeferred: 0, proceduralOmitted: 0, proceduralReused: 0, firstProcedural: null,
-                    groups: order.length, completed: 0, parts: 0, triangles: 0, omitted: 0,
+                    groups: order.length+targetPass.length, completed: 0, parts: 0, triangles: 0, omitted: 0,
                     errors: 0, hits: 0, bytes: 0, first: null, refinedMeshes: 0, refinedProcedurals: 0, additionalNodes: 0, additionalParts: 0, focusedParts: 0, focusedTriangles: 0,
-                    close: close ?? null, detail, firstDetail:null, neighborParts:0, backgroundParts:0, backgroundTriangles:0,
+                    close: close ?? null, detail, firstDetail:null, focusExpected:expectedFocus.size, focusElapsed:null, neighborParts:0, backgroundParts:0, backgroundTriangles:0,
                     incremental:retained.incremental,reusedParts:retained.parts.size,newParts:0,uploadedBytes:0 };
                 const deferred = new Map(), pendingNodes = new Map(), focusedReady=new Set();
+                const completedFocus=new Set();
                 let residentBytes=retained.bytes, backgroundStopped=false;
                 for(const quality of retained.parts.values()){
                     status.parts++;status.triangles+=quality.triangles;
                     if(quality.procedural){status.proceduralParts++;status.proceduralTriangles+=quality.triangles;}
                 }
+                status.refreshNodes=retained.refreshed.size;status.refreshErrors=0;
                 send({ type:"scene-start",request:command.request,origin:plan.origin,evicted:retained.evicted,...status });
 
                 function markFocus(group,key,triangles) {
                     if((group.upgrade==="focus"||close&&key.startsWith(close.id+"/"))&&!focusedReady.has(key)){
                         focusedReady.add(key);status.focusedParts++;status.focusedTriangles+=triangles;
                         status.firstDetail??=performance.now()-start;
+                    }
+                    if(expectedFocus.has(key)&&(group.upgrade==="focus"||!focusFiles.size)){
+                        completedFocus.add(key);
+                        if(completedFocus.size===expectedFocus.size)status.focusElapsed??=performance.now()-start;
                     }
                 }
 
@@ -788,7 +839,7 @@ function runViewerWorker() {
                     } else if(group.upgrade==="focus"){
                         status.focusedParts+=batch.parts;status.focusedTriangles+=indices.length/3;
                     }
-                    if (status.first === null) status.first = performance.now() - start;
+                    if (status.first === null) {status.first = performance.now() - start;status.firstNode=group.path;}
                     status.parts += batch.parts;
                     status.triangles += indices.length / 3;
                     const refining=stage!=="base"||!!group.upgrade;
@@ -821,7 +872,7 @@ function runViewerWorker() {
                     }
                 }
 
-                async function loadGroups(groups, stage = "base") {
+                async function loadGroups(groups, stage = "base", lanes=command.workers) {
                     let cursor = 0;
                     async function lane() {
                         while (active() && !backgroundStopped && cursor < groups.length) {
@@ -840,10 +891,11 @@ function runViewerWorker() {
                                 if (!active()) return;
                                 status.hits += Number(hit);
                                 if (!hit) status.bytes += node.compressed;
-                                group=missingParts(group);
+                                group={...missingParts(group),stamp:node.stamp};
                                 if(!group.parts.size){status.completed++;continue;}
                                 batch = reader.pack(node, group, plan);
                                 reportOmissions(batch, group);
+                                if(group.refresh&&batch.omitted)status.refreshErrors++;
                                 if (batch.deferred?.size) {
                                     if (stage==="base") deferred.set(group.path, batch.deferred);
                                     status.proceduralDeferred += batch.deferred.size;
@@ -855,6 +907,7 @@ function runViewerWorker() {
                             } catch (error) {
                                 if (!active()) return;
                                 status.errors++;
+                                if(group.refresh)status.refreshErrors++;
                                 status.omitted += group.parts.size;
                                 if (group.procedural) status.proceduralOmitted += group.parts.size;
                                 status.lastError = `${group.path} · ${error.message}`;
@@ -864,10 +917,19 @@ function runViewerWorker() {
                             if (stage==="background") await pause(0);
                         }
                     }
-                    await Promise.all(Array.from({ length: Math.min(command.workers, groups.length) }, lane));
+                    await Promise.all(Array.from({ length: Math.min(lanes, groups.length) }, lane));
                 }
 
-                await loadGroups(order);
+                const focusLanes=targetPass.length?Math.min(targetPass.length,Math.max(1,command.workers-1),2):0;
+                const finishFocus=()=>{
+                    if(expectedFocus.size&&focusedReady.size>=expectedFocus.size)status.focusElapsed??=performance.now()-start;
+                };
+                const focusJob=loadGroups(targetPass,"base",focusLanes).then(()=>{
+                    if(splitFocus)finishFocus();
+                });
+                if(command.workers===1)await focusJob;
+                await Promise.all([focusJob,loadGroups(order,"base",Math.max(1,command.workers-focusLanes))]);
+                finishFocus();
                 if (!active()) continue;
                 const base = { elapsed: performance.now() - start, parts: status.parts,
                     proceduralParts: status.proceduralParts, bytes: status.bytes };
@@ -906,7 +968,7 @@ function runViewerWorker() {
                                 remainingCurves -= batch.indices.length / 3;
                                 status.proceduralDeferred -= job.parts.size - batch.deferred.size;
                             }
-                            emit(batch, job, "resident");
+                            emit(batch, {...job,stamp:node.stamp}, "resident");
                         } catch (error) {
                             status.lastError = `${job.path} · ${error.message}`;
                             status.omitted += job.parts.size;
@@ -942,7 +1004,7 @@ function runViewerWorker() {
                 await loadGroups(extra, "extra");
                 if (!active()) continue;
                 const foregroundElapsed=performance.now()-start;
-                const backgroundPending=command.progressive&&residentBytes<residencyLimit;
+                const backgroundPending=command.progressive&&!status.refreshErrors&&residentBytes<residencyLimit;
                 send({ type:"scene-end", request:command.request, elapsed:foregroundElapsed, base,...status,backgroundPending });
                 if(publishCatalog){
                     setTimeout(publishCatalog,250);
@@ -991,14 +1053,14 @@ function runViewerWorker() {
         return heights[Math.floor(heights.length * .25)] ?? catalog.extent[3 - axis];
     }
 
-    function announce(view, start, viewport,stamp,indexCache=false) {
+    function announce(view, start, viewport,stamp,indexCache=false,indexPhases) {
         projection = view;
         const {catalog}=view;
         uidBuckets = null;
         partial = false;
         send({ type: "ready", aspects:[...catalog.aspects], objects: catalog.count, parts: catalog.parts, procedural: catalog.procedural,
             frame: projection.frame, ground: estimateGround(projection, viewport), axis: projection.axis, extent: Array.from(catalog.extent),
-            geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache });
+            geometryParts: catalog.geometryCount, elapsed: performance.now() - start,stamp,indexCache,indexPhases });
     }
 
     function sendView(type, request, view, extra = {}) {
@@ -1090,15 +1152,16 @@ function runViewerWorker() {
                         catch(error){if(delay===delays.at(-1))throw error;}
                     }
                 }
-                const projected=planner.buildProjection(result.catalog);
-                announce(projected,start,command,readStamp);
+                const projectionStart=performance.now(), projected=planner.buildProjection(result.catalog);
+                announce(projected,start,command,readStamp,false,{...result.stats,projectionMs:performance.now()-projectionStart});
                 if(file&&command.retainGeometry&&!command.video&&readStamp&&memoryGiB>=4){
+                    if(previewPayload?.size<=16*1024*1024)fetch(previewFile,{method:"PUT",headers:{...headers,"X-PlantaMinima-Index":readStamp},
+                        mode:"same-origin",redirect:"error",body:previewPayload}).catch(()=>{});
                     publishCatalog=async()=>{
                         try {
                             const payload=indexCache.encode(projected);
                             const put=(address,body)=>fetch(address,{method:"PUT",headers:{...headers,"X-PlantaMinima-Index":readStamp},
                                 mode:"same-origin",redirect:"error",body});
-                            if(previewPayload?.size<=16*1024*1024)await put(previewFile,previewPayload);
                             if(payload){
                                 const saved=compressed?await new Response(payload.stream().pipeThrough(new CompressionStream("gzip"))).blob():payload;
                                 const response=await put(file,saved);
@@ -1107,6 +1170,8 @@ function runViewerWorker() {
                         }catch{send({type:"index-saved",saved:false});}
                     };
                 }
+            } else if(command.type==="check-geometry"){
+                await checkGeometry(command.batches).catch(()=>{});
             } else if(command.type==="clear-derived"&&remote){
                 await procedurals.clearPersistent(remote.base.split("/").at(-2)+"/").catch(()=>{});
             } else if (command.type === "node-response") {
@@ -1131,11 +1196,42 @@ function runViewerWorker() {
                 sendView("view", command.request, planner.visible(projection, command.camera, command.pixels, undefined, allowObject));
             } else if(command.type==="review-spatial"&&projection&&!partial){
                 const {catalog,axis}=projection, world=[0,axis,3-axis], values=[];
+                const curveNodes=new Map();
+                let curveParts=0;
                 for(const id of command.ids.slice(0,65536)){
                     if(!Number.isInteger(id)||id<0||id>=catalog.count)continue;
                     const chunk=catalog.chunks[id>>>16], slot=id&65535, at=slot*6, box=chunk.bounds;
-                    values.push([id,[...world.map(i=>box[at+i]),...world.map(i=>box[at+i+3]),!!(chunk.flags[slot]&2)]]);
+                    const bounds=[...world.map(i=>box[at+i]),...world.map(i=>box[at+i+3]),!!(chunk.flags[slot]&2)];
+                    values.push([id,bounds]);
+                    if(!bounds[6]||curveParts>=1536)continue;
+                    const uid=chunk.uid.subarray(slot*4,slot*4+4);
+                    catalog.geometryParts(id,(row,part)=>{
+                        if(!(row[part+6]>>>31)||curveParts>=1536)return;
+                        const path=`proceduralnodes/${row[part+2]}.bytes`, partId=row[part];
+                        let entries=curveNodes.get(path);
+                        if(!entries){
+                            if(curveNodes.size>=24&&!cache.has(path))return;
+                            entries=[];curveNodes.set(path,entries);
+                        }
+                        entries.push({id:partId,key:meshes.key(...uid,partId),bounds});
+                        curveParts++;
+                    });
                 }
+                const nodes=[...curveNodes], signal=AbortSignal.timeout(6500);
+                let cursor=0;
+                const lane=async()=>{
+                    for(;cursor<nodes.length&&!signal.aborted;){
+                        const [path,entries]=nodes[cursor++];
+                        try {
+                            const {node}=await loadNode(path,procedurals,signal);
+                            for(const entry of entries)try {
+                                const record=node.records.get(entry.key), line=record&&procedurals.centerline(node,record,axis);
+                                if(line)(entry.bounds[7]??=[]).push([entry.id,line]);
+                            } catch { /* The planar reveal remains available for this shape. */ }
+                        } catch { /* Date assignment is independent of precise shape metadata. */ }
+                    }
+                };
+                await Promise.all(Array.from({length:Math.min(3,nodes.length)},lane));
                 send({type:"review-spatial-result",ticket:command.ticket,values});
             } else if (command.type === "review-native-parts" && projection && !partial) {
                 const rows=[];

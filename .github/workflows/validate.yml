@@ -1,0 +1,48 @@
+name: Validar Planta Mínima Web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generar y comprobar el HTML
+        shell: powershell
+        run: |
+          .\build.ps1
+          git diff --exit-code -- PlantaMinima.html
+          if ($LASTEXITCODE -ne 0) { throw 'PlantaMinima.html no coincide con el código fuente.' }
+      - name: Probar lector, visor y recorridos
+        shell: powershell
+        run: |
+          node tests/model.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas del lector.' }
+          .\tests\check-browser.ps1 -RequireMigrationParity
+      - name: Generar paquete
+        id: package
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $vars = @( 'PlantaMinima.html', 'Abrir-PlantaMinima.ps1', 'Abrir-PlantaMinima.cmd',
+            'Abrir-PlantaMinima.vbs', 'configuracion.json', 'LICENSE', 'LICENSE-LUCIDE',
+            'README.md', 'VERSION', 'patrones' )
+          $zip = "PlantaMinima-Web-$version.zip"
+          Compress-Archive -Path $vars -DestinationPath $zip
+          "name=PlantaMinima-Web-$version" >> $env:GITHUB_OUTPUT
+          "path=$zip" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error

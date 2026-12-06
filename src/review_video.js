@@ -13,11 +13,12 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const worker=new Worker(url);URL.revokeObjectURL(url);
     const cancelled=()=>{if(signal.aborted)throw new DOMException("Exportación cancelada.","AbortError");};
     let waiting, next=0, baseOrigin, origin, encoder;
-    let totalBytes=0;
+    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0;
     const maxBytes=Math.min(400,Math.max(128,(navigator.deviceMemory||4)*55))*1024*1024;
     const collected=new Set(), best=new Map();
 
     function append(batch) {
+        if(overflow)return;
         let start=0;
         const keys=[],bytes=batch.vertices.byteLength+batch.indices.byteLength+batch.colors.byteLength+(batch.normals?.byteLength??0)+
             batch.partEnds.byteLength+batch.objectIds.byteLength+(batch.partIds?.byteLength??0)+batch.partBounds.byteLength+(batch.aspects?.byteLength??0);
@@ -35,7 +36,10 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         }
         if(!entry.kept)return;
         totalBytes+=bytes;
-        if(totalBytes>maxBytes)throw new Error("El recorrido supera la memoria reservada para preparar sus vistas.");
+        if(totalBytes>maxBytes){
+            overflow=true;collected.clear();best.clear();
+            return;
+        }
         collected.add(entry);baseOrigin??=origin;
     }
     function combine() {
@@ -87,11 +91,12 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
 
     try {
         encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality});
+        const indexStart=performance.now();
         progress("Preparando el índice para el video…");
         const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,
             quiet:true,video:true,...viewport,pixels:5},"ready");
+        const indexMs=performance.now()-indexStart;
         const prepared=[];
-        const preparedScenes=new Set();
         const cache=new Map();
         const identity=async values=>{
             const missing=[...new Set(values.filter(uid=>!cache.has(uid)))];
@@ -102,31 +107,54 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             return values.map(uid=>cache.get(uid));
         };
         for(const [index,view] of views.entries()){
-            cancelled();progress(`Preparando vista ${index+1}/${views.length}…`);
+            cancelled();
             const camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true), angles=view.angles;
             const fov=view.appearance?.fov??60, frustum=sceneFrustum(camera,angles,viewport,fov,model.frame);
             const disabled=new Set((model.aspects??[]).filter(([,name])=>!(view.appearance?.aspects?.[name]??(view.appearance?.aspectMode==="all"||view.appearance?.aspectMode!=="named"&&nativeDefaultAspects(name)))).map(([id])=>id));
             const minimumPixels=view.appearance?.minimumPixels??defaultWebPreferences.minimumPixels;
             const sceneKey=JSON.stringify([camera,angles,fov,[...disabled],minimumPixels]);
-            if(!preparedScenes.has(sceneKey)){
-                const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,
-                    aspects:disabled,minimumPixels},"scene-end");
-                if(!done.parts && done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
-                if(!done.errors)preparedScenes.add(sceneKey);
-            }
             const resolve=async values=>(await identity(values)).filter(id=>id!=null);
             const styles=[...(view.styling??[]),...(view.paints??[])];
             const parts=async entries=>{const ids=await identity(entries.map(([uid])=>uid));
                 return new Map(entries.flatMap(([,parts],i)=>ids[i]==null?[]:[[ids[i],new Set(parts)]]));};
             const colors=await identity(styles.map(([uid])=>uid));
-            prepared.push({...view,camera,disabled,paint:new Map(styles.flatMap(([,value],i)=>colors[i]==null?[]:[[colors[i],value]])),
+            prepared.push({...view,camera,disabled,sceneKey,frustum,minimumPixels,paint:new Map(styles.flatMap(([,value],i)=>colors[i]==null?[]:[[colors[i],value]])),
                 hide:new Set(await resolve(view.hidden??[])),only:view.isolated?new Set(await resolve(view.isolated)):null,
                 pick:new Set(await resolve(view.selection??[])), parts:await parts(view.selectionParts??[]),
                 partMask:view.partVisibility?{defaultVisible:view.partVisibility.defaultVisible,exceptions:await parts(view.partVisibility.exceptions)}:null, lines:view.selectionBounds && (!view.appearance?.selectionMode || view.appearance?.selectionMode==="box")
                     ?boxSegments(view.selectionBounds,[240,33,40],4):undefined});
         }
-        if(!baseOrigin)throw new Error("El recorrido no contiene geometría visible.");
-        worker.terminate();combine();
+        let until=-1, signature;
+        async function prepareSegment(first){
+            const start=performance.now();
+            // Reserve the next viewpoint in every segment that has a transition.
+            let last=Math.min(first+3,prepared.length-1);
+            const minimum=Math.min(first+1,prepared.length-1);
+            for(;;){
+                const segment=prepared.slice(first,last+1), scenes=new Map(segment.map(view=>[view.sceneKey,view]));
+                const key=JSON.stringify([...scenes.keys()].sort());
+                if(signature===key){until=last<prepared.length-1?last-1:last;return false;}
+                progress(`Preparando vistas ${first+1}–${last+1} de ${prepared.length}…`);
+                baseOrigin=null;totalBytes=0;overflow=false;
+                collected.clear();best.clear();
+                for(const {camera,frustum,disabled,minimumPixels} of scenes.values()){
+                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,
+                        aspects:disabled,minimumPixels},"scene-end");
+                    if(overflow)break;
+                    if(!done.parts&&done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
+                }
+                if(overflow){
+                    if(last<=minimum)throw new Error("Dos vistas consecutivas exceden la memoria disponible para su transición.");
+                    last=minimum;
+                    continue;
+                }
+                if(!baseOrigin)throw new Error("El tramo no contiene geometría visible.");
+                combine();
+                until=last<prepared.length-1?last-1:last;signature=key;
+                preparationMs+=performance.now()-start;
+                return true;
+            }
+        }
         let index=0, elapsed=0, active, reportAt=0, date, previousDate, dateFrame=0, colors, lastStatic, tiled, order, staticCopy;
         const fadeFrames=Math.ceil(timelineFadeSeconds*fps);
         const endFade=timeline?.smooth?Math.min(frameCount-1,fadeFrames):0;
@@ -134,6 +162,8 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             cancelled();
             let view=prepared[index], nextView=prepared[index+1], t=n/fps-elapsed;
             while(nextView && t>=view.hold+view.transition){elapsed+=view.hold+view.transition;view=nextView;nextView=prepared[++index+1];t=n/fps-elapsed;}
+            if(index>until&&await prepareSegment(index)){active=lastStatic=null;}
+            const drawStart=performance.now();
             if(active!==view){active=view;tiled=[...view.paint.values()].some(color=>color[3]>0);colors=nextView?reviewStyleTransition(view.paint,nextView.paint):null;renderer.setStyles(view.paint,view.neutralCustom);renderer.setClip(view.clip);renderer.select(view.pick,view.parts);renderer.partVisibility(view.partMask);renderer.aspects(view.disabled);
                 renderer.visibility(view.hide,view.only);renderer.emphasize(view.emphasis);renderer.selectionStyle(view.appearance?.selectionMode);}
             const blend=nextView&&t>view.hold?Math.min(1,(t-view.hold)/Math.max(.001,view.transition)):0;
@@ -196,14 +226,19 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 g.fillStyle="#f2f5fa";g.fillRect(10,10,g.measureText(text).width+16,30);
                 g.fillStyle="#182434";g.fillText(text,18,15);
             }
+            drawMs+=performance.now()-drawStart;
+            const encodeStart=performance.now();
             await encoder.encode(target,n);
+            encodeMs+=performance.now()-encodeStart;
             if(n%8===0){
                 if(performance.now()-reportAt>=1000){reportAt=performance.now();progress({frame:n+1,total:frameCount});}
                 await new Promise(resolve=>setTimeout(resolve,0));
             }
         }
-        progress({frame:frameCount,total:frameCount});
-        return await encoder.finish();
+        const flushStart=performance.now();
+        const result=await encoder.finish();
+        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart});
+        return result;
     } finally {
         signal.removeEventListener("abort",onAbort);worker.terminate();
         encoder?.close();renderer.clear();

@@ -7,9 +7,13 @@ function createAttributeReader(model, read) {
 
     function message(data) { return new model.Message(data, 0, data.byteLength); }
 
-    function valueBits(value){
+    function valueHash(value){
         let hash=0x811c9dc5;
         for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),0x01000193);
+        return hash;
+    }
+
+    function valueBits(hash){
         const jump=((hash>>>16)|1)*45;
         return [hash&4095,(hash+jump)&4095,(hash+jump*2)&4095,(hash+jump*3)&4095];
     }
@@ -33,6 +37,21 @@ function createAttributeReader(model, read) {
 
     function mayContain(encoded,value){
         if(!encoded)return false;
+        if(encoded.startsWith("~")){
+            let fingerprints;
+            try{fingerprints=atob(encoded.slice(1));}catch{return true;}
+            if(!fingerprints.length||fingerprints.length%3)return true;
+            const hash=valueHash(value)>>>8;
+            let lo=0,hi=fingerprints.length/3;
+            while(lo<hi){
+                const mid=(lo+hi)>>>1, at=mid*3;
+                const candidate=(fingerprints.charCodeAt(at)<<16)|(fingerprints.charCodeAt(at+1)<<8)|fingerprints.charCodeAt(at+2);
+                if(candidate===hash)return true;
+                if(candidate<hash)lo=mid+1;
+                else hi=mid;
+            }
+            return false;
+        }
         if(encoded.startsWith("[")){
             try {
                 const values=JSON.parse(encoded);
@@ -42,7 +61,16 @@ function createAttributeReader(model, read) {
         let mask;
         try{mask=atob(encoded);}catch{return true;}
         if(mask.length!==512)return true;
-        return valueBits(value).every(bit=>mask.charCodeAt(bit>>>3)&(1<<(bit&7)));
+        return valueBits(valueHash(value)).every(bit=>mask.charCodeAt(bit>>>3)&(1<<(bit&7)));
+    }
+
+    function packFingerprints(hashes){
+        const ordered=Uint32Array.from(hashes).sort(), bytes=new Uint8Array(ordered.length*3);
+        for(let i=0;i<ordered.length;i++){
+            const hash=ordered[i], at=i*3;
+            bytes[at]=hash>>>16;bytes[at+1]=hash>>>8;bytes[at+2]=hash;
+        }
+        return "~"+btoa(String.fromCharCode(...bytes));
     }
 
     function decode(field) {
@@ -210,6 +238,7 @@ function createAttributeReader(model, read) {
             const matches = [];
             const membership=(exact||simple)&&journal?.recordMembership?new Uint8Array(simple?2048:512):null;
             let exactValues=exact&&membership?new Set():null;
+            let fingerprints=exactValues?new Set():null;
             let hasValue=false;
             let complete=false;
             try {
@@ -275,7 +304,14 @@ function createAttributeReader(model, read) {
                         if(value===undefined){
                             value=raw.trim().toLowerCase();
                             if(normalized.size<4096)normalized.set(raw,value);
-                            if(membership)for(const bit of valueBits(value))membership[bit>>>3]|=1<<(bit&7);
+                            if(membership){
+                                const hash=valueHash(value);
+                                for(const bit of valueBits(hash))membership[bit>>>3]|=1<<(bit&7);
+                                if(fingerprints){
+                                    fingerprints.add(hash>>>8);
+                                    if(fingerprints.size>4096)fingerprints=null;
+                                }
+                            }
                             if(exactValues){
                                 exactValues.add(value);
                                 if(exactValues.size>96||value.length>256)exactValues=null;
@@ -316,7 +352,8 @@ function createAttributeReader(model, read) {
                     if(membership){
                         const dictionary=exactValues?JSON.stringify([...exactValues]):"";
                         const mask=(simple?hasValue:membership.some(Boolean))?btoa(String.fromCharCode(...membership)):"";
-                        journal.recordMembership(id,dictionary.length<=2048&&dictionary?dictionary:mask);
+                        const compact=fingerprints?.size?packFingerprints(fingerprints):mask;
+                        journal.recordMembership(id,dictionary.length<=2048&&dictionary?dictionary:compact);
                     }
                 }
                 onGroup(matches, ++completed, upper.length, failures);

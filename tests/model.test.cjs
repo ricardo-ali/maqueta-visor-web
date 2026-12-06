@@ -97,6 +97,10 @@ async function checkProcedural() {
     assert.equal(bend.parts,1);
     assert.equal(bend.omitted,0);
     assert.ok(bend.vertices.every(Number.isFinite)&&bend.normals.every(Number.isFinite));
+    const centerline=procedurals.centerline(arc,arc.records.values().next().value,1);
+    assert.deepEqual(centerline.first,[12,10,6]);
+    assert.deepEqual(centerline.center,[12,12,6]);
+    assert.deepEqual(centerline.end,[14,12,6]);
     const segments=batch.vertices.length/12;
     for(let i=0;i<segments*2;i++) {
         const j=i*3;
@@ -228,6 +232,17 @@ function checkNavigation() {
     const snapped={snap:true};
     assert.equal(rays.nearest(batches,[0,0,0],ray,true,snapped,Infinity,[.2,.2,-.1,.3,.3,.1]),5);
     assert.equal(snapped.vertex,undefined);
+    const boxes=Float32Array.from(Array.from({length:100},(_,i)=>[i*2,0,0,i*2+1,1,0]).flat());
+    const indexed={partBounds:boxes,vertices:Float32Array.from(Array.from({length:100},(_,i)=>[i*2,0,0,i*2+1,0,0,i*2,1,0]).flat()),
+        indices:Uint32Array.from({length:300},(_,i)=>i),partEnds:Uint32Array.from({length:100},(_,i)=>(i+1)*3),
+        objectIds:Uint32Array.from({length:100},(_,i)=>i),opaque:300};
+    for(let i=0;i<100;i+=3){
+        const probe={origin:[i*2+.2,.2,5],direction:[0,0,-1]}, fast={}, slow={};
+        assert.equal(rays.nearest([{...indexed,resource:{}}],[0,0,0],probe,true,fast),
+            rays.nearest([indexed],[0,0,0],probe,true,slow));
+        assert.equal(fast.objectId,i);
+        assert.equal(fast.objectId,slow.objectId);
+    }
 }
 
 function checkPerspectiveCoverage() {
@@ -319,6 +334,16 @@ async function checkExactAttribute() {
     await reader.scan(optional,new AbortController().signal,rows=>reused.push(...rows),1,{lookup:id=>journal.get(id)});
     assert.equal(groupReads,before);
     assert.equal(reused[0].uid,uid(1));
+    const names=Array.from({length:600},(_,i)=>"equipo-"+(1000+i));
+    const uniqueRecords=names.map((value,i)=>field(10,Buffer.concat([prop("UID",uid(i+1)),prop("Name",value)])));
+    data.set("attributeLookupGroups/0.bytes",field(18,Buffer.concat(uniqueRecords)));
+    reader.reset();
+    const foundUnique=[];
+    await reader.scan({exact:{name:"name",value:names[143]}},new AbortController().signal,rows=>foundUnique.push(...rows),1,
+        {recordMembership:(id,packed)=>{membership=packed;}});
+    assert.equal(foundUnique[0].uid,uid(144));
+    assert.ok(membership.startsWith("~")&&names.every(name=>reader.mayContain(membership,name)));
+    assert.ok(!reader.mayContain(membership,"equipo-no-registrado"));
 }
 
 async function run(modelPath) {

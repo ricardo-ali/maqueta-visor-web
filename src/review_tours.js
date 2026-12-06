@@ -74,8 +74,8 @@ function readTourState(parts) {
 }
 
 async function importReviewTour(file) {
-    const [poses, states, native] = await workbookRows(file,["Recorrido","Estado Web","Estado"]);
-    if(nativeTourColumns.every((label,i)=>poses[0]?.[i]===label))return readNativeTour(poses,native);
+    const [poses, states, native,timing] = await workbookRows(file,["Recorrido","Estado Web","Estado","Tiempos"]);
+    if(nativeTourColumns.every((label,i)=>poses[0]?.[i]===label))return readNativeTour(poses,native,timing);
     if (!poses?.[0] || !states?.[0] || tourColumns.some((name,i)=>poses[0][i]!==name) ||
         states[0][0]!=="ID" || states[0][1]!=="Bloque" || states[0][2]!=="Estado Web 1") {
         throw new Error("Elegí un recorrido exportado desde Planta Mínima Web.");

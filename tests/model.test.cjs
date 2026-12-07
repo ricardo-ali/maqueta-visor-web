@@ -347,6 +347,16 @@ async function checkExactAttribute() {
 }
 
 async function run(modelPath) {
+    const needles = Array.from({length:198}, (_, index) => "ptc-ba-"+index.toString().padStart(4,"0"))
+        .concat("cañería", "a%b");
+    const containsAny = filter.compile({join:"OR", children:needles.map(value=>({field:"Name",op:"Contiene",value,literal:true}))});
+    const texts = ["vacío","ptc-ba-0000","x ptc-ba-0197 y","abc","x a%b y","cañerías","ptc-ba-019","",undefined];
+    for(const value of texts) {
+        assert.equal(containsAny.test({name:value}), needles.some(needle=>(value??"").includes(needle)));
+    }
+    const wildcards = filter.compile({join:"OR",children:needles.map(value=>({field:"Name",op:"Contiene",value}))});
+    assert.equal(wildcards.test({name:"abc"}), true);
+    assert.equal(wildcards.test({name:"ptc-ba-019"}), false);
     checkPerspectiveCoverage();
     const ranking=new model.Catalog();
     for(let id=0;id<500;id++)ranking.add([0,0,0,id,1,1],[id+1,0,0,0],1,12,1);

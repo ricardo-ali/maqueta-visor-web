@@ -90,7 +90,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     };
 
     try {
-        encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality});
+        encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality,signal});
         const indexStart=performance.now();
         progress("Preparando el índice para el video…");
         const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,catalogSnapshot,

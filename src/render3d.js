@@ -916,8 +916,9 @@ void main(){
                 gl.depthFunc(gl.LESS);
             }
             gl.bindVertexArray(null);
+            return inFrame.length;
         }
-        if (immediate) { if (drawing) cancelAnimationFrame(drawing); display(); }
+        if (immediate) { if (drawing) cancelAnimationFrame(drawing); return display(); }
         else drawing=requestAnimationFrame(display);
     }
 
@@ -933,8 +934,14 @@ void main(){
         return { id: result.objectId === 0xffffffff ? undefined : result.objectId, distance, part:result.partId, bounds:result.bounds };
     }
     function flush(){if(drawing&&pendingFrame)draw(...pendingFrame,true);}
+    function sampleColor(x, y) {
+        if(gl.isContextLost()||x<0||x>=canvas.width||y<0||y>=canvas.height)return null;
+        const pixel=new Uint8Array(4);
+        gl.readPixels(x,canvas.height-y-1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+        return "#"+Array.from(pixel.subarray(0,3),channel=>channel.toString(16).padStart(2,"0")).join("");
+    }
     return { clear, begin, publish, discardStaging, invalidateModel, currentModel:()=>visible.generation===generation,
-        residency, resumeZone, coverage, add, draw, flush, hit, trace, pick: (ray, opaqueOnly) => trace(ray, opaqueOnly).id, select, visibility, partVisibility:value=>{partMask=value??null;refreshRanges();}, aspects:value=>{shownAspects=value;refreshRanges();},
+        residency, resumeZone, coverage, add, draw, flush, hit, trace, sampleColor, pick: (ray, opaqueOnly) => trace(ray, opaqueOnly).id, select, visibility, partVisibility:value=>{partMask=value??null;refreshRanges();}, aspects:value=>{shownAspects=value;refreshRanges();},
         async warmMaterials(values){
             for(const material of new Set(values))prepareMaterial(material);
             await Promise.all(textureSlots.values());

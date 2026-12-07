@@ -4,7 +4,9 @@ Abrí `Abrir-PlantaMinima.vbs` para usar el visor en el navegador con el lector 
 
 **Abrir Maqueta** despliega las acciones de apertura y cierre. Desde allí se accede al listado de maquetas. El botón de carpeta al lado de cada fila lee directamente la dirección indicada, sea local o UNC. **Agregar Ruta** incorpora una carpeta de modelo o su subcarpeta `data` al listado.
 
-El lector atiende solo en `127.0.0.1` y abre el índice y los nodos geométricos en modo lectura. La sesión de navegador controla la duración del lanzador sin consola. Al abrir `PlantaMinima.html` directamente, Chrome puede reutilizar una carpeta autorizada en esa sesión. Para abrir una ruta por su dirección de Windows, usá uno de los lanzadores. [File System Access](https://wicg.github.io/file-system-access/)
+El lector atiende solo en `127.0.0.1` y abre el índice y los nodos geométricos en modo lectura. La sesión de navegador controla la duración del lanzador sin consola.
+
+Para usar el visor sin lector, extraé el paquete y abrí `PlantaMinima.html` en Edge o Chrome. En **Abrir Maqueta → Maquetas → Abrir carpeta…**, autorizá la lectura de la carpeta local o de red que selecciones. La apertura por rutas guardadas, la caché de disco del lector y la búsqueda de actualizaciones requieren el lanzador. [File System Access](https://wicg.github.io/file-system-access/)
 
 El lanzador usa el puerto `53761` cuando está libre. Si está ocupado, busca otro cercano y abre el navegador en la nueva dirección. Los datos de usuario del lanzador se mantienen al cambiar de puerto.
 
@@ -40,6 +42,26 @@ El lector procedural genera cilindros, reducciones, codos, perfiles de revoluci�
 La vista 3D selecciona la geometría con la perspectiva real de la cámara. La cámara reutiliza los buffers visibles ya enviados a la GPU al rotar, desplazarse o hacer zoom. El lector prepara los elementos que pasan a verse y las variantes finas que faltan. Al alcanzar el límite de memoria puede retirar lotes alejados de la vista. Al cambiar a un encuadre cercano, la escena anterior permanece hasta que terminan las etapas de la nueva. Los cambios de zona publican una base antes del refinamiento. Después agrega geometría de los nodos en memoria y lee otros nodos visibles en segundo plano. El trabajo adicional se limita según la memoria estimada por Chrome y una nueva vista puede interrumpirlo. En equipos con suficiente memoria, la vista general incluye una pasada adicional para geometría pequeña y superficies que quedaron fuera del lote inicial. Al acercarse se admiten piezas más pequeñas y se amplía el presupuesto de la segunda pasada. Dentro de los 30 m, el visor intercala las mallas finas del objeto enfocado y de sus vecinos visibles con la carga de base. Cuando ambas escenas comparten origen, muestra el detalle conforme llega y comparte los buffers durante el cambio de escena. Luego sigue incorporando piezas visibles de fondo en tandas y cede ante una vista nueva.
 
 La apertura directa muestra un sector navegable mientras sigue leyendo el índice y después completa la vista general. La rueda y Caminata anticipan la lectura de nodos por delante de la cámara. El trabajo de anticipación cede ante las solicitudes de dibujo de la vista actual. El lector local trabaja sin enumerar todos los archivos de la carpeta de red. Las vistas también pueden compartir una lectura en curso durante un movimiento corto. Al volver a una maqueta, el visor recupera el último encuadre general validado para la vista provisional mientras lee el índice vigente. En **Opciones → General** se puede consultar y borrar la caché de la maqueta cuando termine de leerse, o guardar un diagnóstico de apertura, geometría y atributos. El índice y los nodos leídos se pueden reutilizar desde la caché de disco en `%LOCALAPPDATA%\PlantaMinima\Cache\models\web-v1`, separada por ruta de maqueta. La versión web usa su propio formato dentro de la carpeta de caché de Planta Mínima y vuelve a leer los archivos cuyo tamaño o fecha de modificación cambió.
+
+## Cambios de 0.9.14
+
+- El diagnóstico distingue la primera geometría aceptada por el renderer, el primer fotograma con geometría enviado a WebGL y el primer fotograma de la escena publicada después de solicitar una vista. El tiempo de GPU y la presentación física siguen siendo mediciones separadas.
+- El filtro OR agrupa búsquedas de texto literal por un mismo atributo cuando hay al menos 32 condiciones distintas compatibles. Un microbenchmark con 200 condiciones y 25.000 valores sintéticos dio 182,0 ms de mediana en 0.9.12 y 7,8 ms en la candidata, con las mismas 1.471 coincidencias. La medición cubre sólo la evaluación en memoria.
+- La descompresión LZ4 copia directamente las referencias cortas. La mediana de descompresión del índice de prueba en memoria pasó de 1,72 a 1,16 s. Los 244.926.374 bytes decodificados y la salida de otros 49 nodos de malla y procedurales coincidieron por SHA-256.
+- El lector descarta los trabajos de nodos invalidados cuando cambia el origen, mantiene la escena válida mientras prepara el reemplazo y reutiliza las solicitudes de geometría ya completadas.
+- Si se restablece WebGL, vuelve a preparar la escena desde el encuadre actual. **General → Acerca de** muestra la versión y la licencia MIT. La apertura manual desde el HTML solicita sólo acceso de lectura.
+- Al activar el suelo infinito, el gotero permite tomar el color dibujado de una superficie y guardarlo como color de suelo.
+- El video espera por espacio disponible en la cola del codificador. El archivo se termina tras recibir y comprobar todos los fotogramas.
+
+### Comparar aperturas y navegación
+
+Usá dos carpetas con las versiones ya generadas y la misma maqueta. La prueba alterna A/B/B/A. Cada par con `-Warm` abre una vez desde una carpeta temporal de datos vacía y vuelve a abrir con la caché creada en esa corrida. La caché de Windows no se purga. Los perfiles de prueba del lector se limpian al terminar, salvo con `-KeepReaderCache`.
+
+```powershell
+.\tests\benchmark-opening.ps1 -Reference 'C:\Pruebas\web-0.9.12' -Candidate '.' -ModelFolder 'C:\Maquetas\Planta' -Warm
+```
+
+`-NavigationRoute .\tests\fixtures\navigation-route.json` agrega 30 acercamientos desde posiciones de pantalla y registra la pose alcanzada, piezas, triángulos y tiempo. `-EquipmentUid` acepta objetivos concretos. Para comparar por red, pasá la misma ruta UNC a los dos visores. Revisá el sello de la fuente, el encuadre y la cobertura al comparar corridas.
 
 ## Cambios de 0.9.12
 

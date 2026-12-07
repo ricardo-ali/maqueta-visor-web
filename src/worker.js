@@ -124,8 +124,11 @@ function runViewerWorker() {
                 bounds[a+3]=Math.max(bounds[a+3],partBounds[i*6+a+3]+plan.origin[a]);
             }
         }
-        const loaded=new Set(parts.map(([key])=>key));
-        const replay={...group,parts:new Map([...group.parts].filter(([,part])=>loaded.has(geometryKey(part.objectId,part.partId))))};
+        let replay=group;
+        if(parts.length!==group.parts.size){
+            const loaded=new Set(parts.map(([key])=>key));
+            replay={...group,parts:new Map([...group.parts].filter(([,part])=>loaded.has(geometryKey(part.objectId,part.partId))))};
+        }
         return {axis:plan.axis,bytes,bounds,parts,path:group.path,stamp:group.stamp,requested:replay};
     }
 
@@ -154,7 +157,11 @@ function runViewerWorker() {
                     cacheBytes-=node.bytes+node.records.size*150;
                     cache.delete(batch.path);
                 }
-                nodeReads.get(batch.path)?.controller.abort();
+                const pending=nodeReads.get(batch.path);
+                if(pending){
+                    nodeReads.delete(batch.path);
+                    pending.controller.abort();
+                }
             }
             if(changed.size)send({type:"geometry-changed", count:changed.size});
         } finally { checkingStamps=false; }
@@ -203,9 +210,11 @@ function runViewerWorker() {
             entry={controller,users:0,timer:0};
             const read=entry;
             read.promise=readData(path,reader.readNode,controller.signal).then(async node=>{
+                controller.signal.throwIfAborted();
                 const known=cache.get(path);
                 if(known)return {node:known,hit:true};
                 if(reader===procedurals&&remote&&memoryGiB>=4)await procedurals.attachPersistent(node,remote.base.split("/").at(-2)+"/",path).catch(()=>{});
+                controller.signal.throwIfAborted();
                 const size=node.bytes+node.records.size*150;
                 if(size<=cacheLimit){
                     while(cacheBytes+size>cacheLimit){
@@ -827,14 +836,22 @@ function runViewerWorker() {
                         current.triangles>=part.count) ? current : undefined;
                 }
                 function missingParts(group) {
-                    if(!command.progressive)return group;
-                    const parts=new Map();
+                    if(!command.progressive||!retained.parts.size)return group;
+                    let parts;
                     for(const [id,part] of group.parts){
                         const current=adequate(part,group.procedural);
-                        if(current){markFocus(group,geometryKey(part.objectId,part.partId),current.triangles);continue;}
-                        parts.set(id,part);
+                        if(current){
+                            if(!parts){
+                                parts=new Map();
+                                for(const [priorId,priorPart] of group.parts){
+                                    if(priorId===id)break;
+                                    parts.set(priorId,priorPart);
+                                }
+                            }
+                            markFocus(group,geometryKey(part.objectId,part.partId),current.triangles);
+                        }else if(parts)parts.set(id,part);
                     }
-                    return parts.size===group.parts.size?group:{...group,parts};
+                    return parts?{...group,parts}:group;
                 }
 
                 function emit(batch, group, stage = "base") {
@@ -887,7 +904,7 @@ function runViewerWorker() {
                     } else if (refining) status.refinedMeshes += batch.parts;
                     send({ type: "scene-batch", request: command.request,
                         batch:{vertices,colors,indices,normals,opaque,partBounds,partEnds,objectIds,partIds,aspects,
-                            bounds:record?.bounds.map((v,i)=>v-plan.origin[i%3])},batchId,status,refining,
+                            bounds:record?.bounds.map((v,i)=>v-plan.origin[i%3])},batchId,
                         upgrade:replaces,early:!!group.upgrade&&command.progressive},buffers);
                 }
 

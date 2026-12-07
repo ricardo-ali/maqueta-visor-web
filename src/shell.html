@@ -82,7 +82,7 @@
                     <label>Brújula<select id="compass"><option value="cube">Cubo</option><option value="needle">Aguja</option><option value="ring">Anillo</option><option value="arrow">Flecha</option></select></label>
                     <label>Fondo<select id="background"><option value="original">Original</option><option value="dark">Oscuro</option><option value="light">Claro</option><option value="sky">Cielo</option><option value="clouds">Cielo nuboso</option></select></label>
                     <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
-                    <label class="inline" id="groundColorRow">Color de suelo<input id="groundColor" type="color"></label>
+                    <div id="groundColorRow"><label for="groundColor">Color de suelo</label><input id="groundColor" type="color"><button type="button" id="sampleGround" aria-pressed="false" disabled></button></div>
                     <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
                     <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
                     <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
@@ -113,6 +113,7 @@
                         <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
                         <p id="modelMaintenanceStatus" class="hint" role="status"></p>
                     </div>
+                    <button type="button" id="about">Acerca de</button>
                     <button type="button" id="prepareUpdate" hidden>Instalar al cerrar</button>
                     <button type="button" id="checkUpdate">Buscar Actualización</button>
                     <p id="updateStatus" class="hint" role="status"></p>
@@ -131,12 +132,22 @@
         </table>
         <p id="routeHint" class="hint" role="status" hidden></p>
         <div class="dialog-actions">
+            <button type="button" id="openModelFolder" hidden>Abrir carpeta…</button>
             <button type="button" id="addModel">Agregar Ruta</button>
         </div>
         <form id="editRoute" class="route-form" hidden>
             <label>Nombre<input id="routeName" required maxlength="100"></label>
             <label>Dirección<input id="routePath" required maxlength="2048" spellcheck="false"></label>
             <div class="dialog-actions"><button type="button" id="cancelRoute">Cancelar</button><button type="submit" class="primary">Guardar</button></div>
+        </form>
+    </dialog>
+    <dialog id="aboutDialog" aria-labelledby="aboutTitle">
+        <div class="dialog-heading"><h1 id="aboutTitle">PLANTA MINIMA - Versión: @@VERSION@@</h1></div>
+        <p>Desarrollado por el líder intergaláctico, indiscutible y excelentísimo señor Ali (con un ayudín de IA).</p>
+        <pre id="aboutLicenseText" class="license-text" hidden>@@LICENSE@@</pre>
+        <form method="dialog" class="dialog-actions">
+            <button type="button" id="aboutLicense" aria-expanded="false" aria-controls="aboutLicenseText">Licencia</button>
+            <button type="submit" class="primary">Aceptar</button>
         </form>
     </dialog>
     <dialog id="reviewDialog" aria-labelledby="reviewTitle"><div class="dialog-heading"><h1 id="reviewTitle"></h1><button id="reviewClose" type="button" class="icon-button" aria-label="Cerrar"></button></div><div id="reviewBody"></div><p id="reviewStatus" role="status"></p></dialog>

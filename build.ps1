@@ -20,7 +20,8 @@ $script = "const defaultWebPreferences = $settings;`nconst builtInMaterialTextur
 if ($script -match '</script' -or $styles -match '</style') {
     throw 'El código embebido contiene un cierre HTML inesperado.'
 }
-$content = $shell.Replace('@@VERSION@@', $version).Replace('/* APP_STYLES */', $styles).Replace('/* APP_CODE */', $script)
+$license = [Net.WebUtility]::HtmlEncode([IO.File]::ReadAllText((Join-Path $root 'LICENSE'), $utf8))
+$content = $shell.Replace('@@VERSION@@', $version).Replace('@@LICENSE@@', $license).Replace('/* APP_STYLES */', $styles).Replace('/* APP_CODE */', $script)
 $target = Join-Path $root 'PlantaMinima.html'
 $temporary = Join-Path $root ('PlantaMinima.html.' + [Guid]::NewGuid().ToString('N') + '.tmp')
 try {

@@ -136,7 +136,7 @@ function createModelCore() {
             p += 2;
             const length = extend(token & 15) + 4;
             if (!distance || distance > n || length > history + maximum - n) fail("Referencia LZ4 fuera de rango.");
-            if (distance >= length) {
+            if (distance >= length && length >= 12) {
                 output.copyWithin(n, n - distance, n - distance + length);
                 n += length;
             } else {

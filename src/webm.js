@@ -2,8 +2,28 @@ function reviewBitrate(width,height,fps,quality){
     const rate={maximum:.48,high:.24,low:.11,fast:.04}[quality]??.24;
     return Math.max(quality==="fast"?180000:quality==="low"?400000:1500000,Math.round(width*height*fps*rate));
 }
-async function createReviewEncoder({width,height,fps,frameCount,format,quality}) {
-    if(format==="mp4"||format==="hevc")return createMp4Encoder({width,height,fps,frameCount,quality,hevc:format==="hevc"});
+function waitForVideoQueue(encoder, signal) {
+    if (encoder.encodeQueueSize < 8) return;
+    if (!("ondequeue" in encoder)) return encoder.flush();
+    return new Promise((resolve, reject) => {
+        const cleanup=()=>{
+            encoder.removeEventListener("dequeue", dequeue);
+            signal?.removeEventListener("abort", abort);
+        };
+        const dequeue=()=>{
+            if (encoder.encodeQueueSize >= 8 && encoder.state !== "closed") return;
+            cleanup(); resolve();
+        };
+        const abort=()=>{cleanup();reject(signal.reason);};
+        encoder.addEventListener("dequeue", dequeue);
+        signal?.addEventListener("abort", abort, {once:true});
+        if(signal?.aborted)abort();
+        else dequeue();
+    });
+}
+
+async function createReviewEncoder({width,height,fps,frameCount,format,quality,signal}) {
+    if(format==="mp4"||format==="hevc")return createMp4Encoder({width,height,fps,frameCount,quality,signal,hevc:format==="hevc"});
     if (!window.VideoEncoder || !window.VideoFrame) throw new Error("Este navegador no admite exportar video sin conexión.");
     const base = { width, height, framerate: fps, bitrate: reviewBitrate(width,height,fps,quality),
         latencyMode: quality==="fast"?"realtime":"quality", alpha: "discard" };
@@ -67,7 +87,8 @@ async function createReviewEncoder({width,height,fps,frameCount,format,quality})
     return {
         async encode(canvas, index) {
             check();
-            if (encoder.encodeQueueSize >= 8) await encoder.flush();
+            const queued=waitForVideoQueue(encoder,signal);
+            if (queued) await queued;
             check();
             const timestamp = Math.round(index * 1e6 / fps);
             const duration = Math.round((index + 1) * 1e6 / fps) - timestamp;

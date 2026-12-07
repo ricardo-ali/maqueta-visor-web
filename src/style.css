@@ -1,6 +1,7 @@
 :root { font: 14px/1.4 "Segoe UI", system-ui, sans-serif; color: #222b34; color-scheme: light; --line: #d1d8df; --rail: 46px; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.license-text { white-space: pre-wrap; max-height: 45vh; overflow: auto; }
 html, body, main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 main { position: relative; background: #f0f0f0; }
 #workspace { width: 100%; height: 100%; position: relative; --panel-width: clamp(270px, 24vw, 390px); --panel-offset: 0px; }
@@ -119,6 +120,8 @@ dialog::backdrop { background: #15213945; }
 .options, .route-form { display: grid; gap: 10px; }
 .options label, .route-form label { display: flex; gap: 10px; justify-content: space-between; align-items: center; }
 .options .inline:has(input[type="checkbox"]) { justify-content: flex-start; }
+#groundColorRow { display: flex; gap: 6px; align-items: center; }
+#groundColorRow label { margin-inline-end: auto; }
 .option-frame { display:grid; gap:6px; min-width:0; margin:0; border:1px solid var(--line); border-radius:5px; }
 .option-frame legend { padding-inline:4px; font-weight:600; }
 .option-frame :is(select,input[type="number"]) { min-width:0; max-width:60%; }

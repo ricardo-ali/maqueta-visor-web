@@ -18,10 +18,12 @@
     [switch]$RequireCompassAlignment,
     [switch]$RequireWalkRifle,
     [switch]$RequireViewportControls,
+    [switch]$RequireContextRecovery,
     [switch]$RequireSessionLifetime,
     [switch]$OpeningBenchmark,
     [switch]$BenchmarkAttributes,
     [switch]$BenchmarkDetail,
+    [string]$NavigationRoute,
     [switch]$RequireCatalogCache,
     [switch]$WaitCatalogPublication,
     [switch]$RequirePreparedVideo,
@@ -191,7 +193,7 @@ try {
         return !row.cells[0].querySelector("button") && actions.length === 3 && actions[0].dataset.action === "openRoute" &&
             actions.every(button => button.getBoundingClientRect().top === actions[0].getBoundingClientRect().top);
     });
-    const footer = [...document.querySelectorAll("#modelsDialog > .dialog-actions button")].map(b => b.textContent.trim());
+    const footer = [...document.querySelectorAll("#modelsDialog > .dialog-actions button:not([hidden])")].map(b => b.id).join(",");
     document.querySelector("#closeModels").click();
     rail.querySelector('[data-action="zoom"]').click();
     return { list, routes, listed, rowsAligned, footer, tabs, aligned, toggles, arrowAligned, zoom: document.querySelectorAll("#toolPopup button").length,
@@ -199,13 +201,36 @@ try {
         hasOldUi:/Simulador de carga|Cobertura simulada|Geometría 3D de la zona/.test(document.body.innerText) };
 })()
 '@
-    if (!$layout.listed -or !$layout.rowsAligned -or ($layout.footer -join ',') -cne 'Agregar Ruta' -or
+    $expectedFooter = if($ViewerUrl){ 'addModel' }else{ 'openModelFolder,addModel' }
+    if (!$layout.listed -or !$layout.rowsAligned -or $layout.footer -cne $expectedFooter -or
         $layout.list[0] -ne 'panel' -or $layout.list[1] -ne 'model' -or $layout.list -contains 'models' -or
         !$layout.aligned -or !$layout.arrowAligned -or !$layout.toggles -or ($layout.tabs -join ',') -cne 'Buscar,Atributos,Opciones' -or
         $layout.zoom -ne 6 -or $layout.width -le 500 -or $layout.height -ne 900 -or $layout.right -ge 1440 -or $layout.hasOldUi) {
         throw 'La vista o la barra de iconos no coincide con la interfaz pedida.'
     }
     'PASS logo giratorio, barra, panel acoplado, tabs y listado de maquetas'
+    if(!$ViewerUrl){
+        Open-ModelList
+        $manual=Read-Js @'
+(async()=>{
+    const open=document.querySelector("#openModelFolder"), input=document.querySelector("#folder");
+    const dialog=document.querySelector("#modelsDialog"), picker=window.showDirectoryPicker;
+    try{
+        let readOnly=false, fallback=false;
+        window.showDirectoryPicker=async options=>{readOnly=options.mode==="read";throw new DOMException("","AbortError");};
+        open.click();
+        await Promise.resolve();
+        if(!readOnly||!dialog.open||!document.querySelector("#routeHint").hidden)return false;
+        window.showDirectoryPicker=undefined;
+        input.addEventListener("click",event=>{event.preventDefault();fallback=true;},{once:true});
+        open.click();
+        return fallback;
+    }finally{window.showDirectoryPicker=picker;dialog.close();}
+})()
+'@
+        if(!$manual){throw 'La apertura manual no solicita acceso de lectura a una carpeta.'}
+        'PASS apertura manual de carpeta sin lector local'
+    }
     $order=Read-Js @'
 (() => {
     const groups=[...document.querySelectorAll("#panelOptions .options > fieldset")];
@@ -567,14 +592,15 @@ try {
     verify(longVideo.size>100&&segments.filter(value=>typeof value==="string"&&value.startsWith("Preparando vistas")).length===2&&
         segments.at(-1).frame===11&&segments.at(-1).preparationMs>0,"Exportación de seis vistas en dos tramos con tiempos por etapa");
     let mp4;
-    try{mp4=await createMp4Encoder({width:96,height:72,fps:24,frameCount:4,quality:"fast"});}
+    const frameCount=18;
+    try{mp4=await createMp4Encoder({width:96,height:72,fps:24,frameCount,quality:"fast"});}
     catch(error){return "PASS rótulos, avance, XLSX, recorrido original y Blueprint; H.264 no disponible: "+error.message;}
     try{
-        for(let i=0;i<4;i++){context.fillStyle=i%2?"red":"blue";context.fillRect(i*4,0,90,72);await mp4.encode(blit,i);}
+        for(let i=0;i<frameCount;i++){context.fillStyle=i%2?"red":"blue";context.fillRect(i*4,0,90,72);await mp4.encode(blit,i);}
         const file=await mp4.finish(), video=document.createElement("video");
         video.muted=true;video.preload="auto";video.src=URL.createObjectURL(file);
         await new Promise((resolve,reject)=>{video.onloadeddata=resolve;video.onerror=()=>reject(Error("MP4 no legible"));});
-        verify(video.videoWidth===96&&Math.abs(video.duration-4/24)<.01,"Decodificación MP4");URL.revokeObjectURL(video.src);
+        verify(video.videoWidth===96&&Math.abs(video.duration-frameCount/24)<.01,"Decodificación MP4");URL.revokeObjectURL(video.src);
     }finally{mp4.close();}
     return "PASS rótulos, avance, XLSX, recorrido original, Height Map, contorno, iluminación, brújulas, umbral y selección de superficies, y MP4/H.264";
 })()
@@ -644,6 +670,7 @@ try {
     const start=performance.now(), limits=[2000,5000,10000,15000];
     const monitor=setInterval(()=>{
         const state=window.plantaMinimaStatus, ms=performance.now()-start;
+        if(window.openingVisibleMs==null && state.coverage?.parts>0 && state.logo===null)window.openingVisibleMs=ms;
         if(ms>=limits[0])openingSamples.push({ms:limits.shift(),parts:state.coverage?.parts??state.scene?.parts??0,triangles:state.coverage?.triangles??null});
         if(!limits.length)clearInterval(monitor);
     }, 50);
@@ -659,6 +686,53 @@ try {
         } else { Set-Input '#folder' $directory }
         $first = Wait-Viewer 180 'window.plantaMinimaStatus?.state === "ready" && window.plantaMinimaStatus.phase === "done"'
         if ($first.mode -ne '3d' -or $first.scene.triangles -lt 1 -or $null -ne $first.logo -or $first.camera.pitch -ne .60) { throw 'La maqueta no sustituyó el logo inicial.' }
+        if($RequireMigrationParity){
+            $groundTest=Read-Js @'
+(() => {
+    const button=document.querySelector("#sampleGround"), input=document.querySelector("#groundColor");
+    if(!button||button.disabled)return null;
+    const previous=input.value, selected=plantaMinimaStatus.selected;
+    input.value="#f810d5";input.dispatchEvent(new Event("change"));
+    button.click();
+    const canvas=document.querySelector("#meshView"), rect=canvas.getBoundingClientRect();
+    let id=1;
+    for(const [x,y] of [[.5,.5],[.47,.54],[.38,.6],[.4,.52],[.46,.42],[.55,.53],[.54,.62]]){
+        const position={pointerId:id++,pointerType:"mouse",button:0,clientX:rect.x+rect.width*x,clientY:rect.y+rect.height*y};
+        try{
+            Object.defineProperty(canvas,"setPointerCapture",{value:()=>{},configurable:true});
+            canvas.dispatchEvent(new PointerEvent("pointerdown",position));
+            canvas.dispatchEvent(new PointerEvent("pointerup",position));
+        }finally{delete canvas.setPointerCapture;}
+        if(button.getAttribute("aria-pressed")==="false")break;
+    }
+    const passed=button.getAttribute("aria-pressed")==="false"&&input.value!=="#f810d5"&&plantaMinimaStatus.selected===selected;
+    if(button.getAttribute("aria-pressed")==="true")button.click();
+    input.value=previous;input.dispatchEvent(new Event("change"));
+    return passed;
+})()
+'@
+            if($null -ne $groundTest){
+                if(!$groundTest){throw 'El gotero no tomó el color de una superficie real.'}
+                'PASS el gotero toma el color dibujado y conserva la selección'
+            }
+        }
+        if($RequireContextRecovery){
+            $cameraBefore=Read-Js 'JSON.stringify(plantaMinimaStatus.camera)'
+            $restoration=Read-Js @'
+(() => new Promise((resolve,reject) => {
+    const canvas=document.querySelector("#meshView"), extension=canvas.getContext("webgl2").getExtension("WEBGL_lose_context");
+    if(!extension){reject(Error("WEBGL_lose_context no disponible."));return;}
+    const timer=setTimeout(()=>reject(Error("WebGL no se restableció.")),10000);
+    canvas.addEventListener("webglcontextlost",()=>setTimeout(()=>extension.restoreContext(),250),{once:true});
+    canvas.addEventListener("webglcontextrestored",()=>{clearTimeout(timer);resolve(true);},{once:true});
+    extension.loseContext();
+}))()
+'@
+            if(!$restoration){throw 'La recuperación de WebGL no se confirmó.'}
+            Wait-Viewer 90 'plantaMinimaStatus.mode==="3d" && plantaMinimaStatus.phase==="done" && plantaMinimaStatus.coverage.parts>0' | Out-Null
+            if((Read-Js 'JSON.stringify(plantaMinimaStatus.camera)') -cne $cameraBefore){throw 'Cambió la cámara al recuperar WebGL.'}
+            'PASS recuperación automática de WebGL con la misma cámara'
+        }
         if (!(Read-Js 'document.querySelector("#startupTitle").hidden && document.querySelector("#detailLoading").hidden !== !!plantaMinimaStatus.scene?.backgroundPending && document.querySelector("#openGuide").hidden')) { throw 'La interfaz de carga quedo visible.' }
         if ($RequireProcedural -and $first.scene.proceduralParts -lt 1) { throw 'Faltan las superficies procedurales.' }
         if ($RequireRefinement -and ($first.scene.parts -le $first.scene.base.parts -or $first.scene.additionalParts -lt 1)) {
@@ -972,7 +1046,9 @@ try {
         if($OpeningBenchmark){
             if($ViewerUrl){Wait-Viewer 22 'window.openingSamples?.length===4' | Out-Null}
             $samples=Read-Js 'window.openingSamples??[]'
-            [ordered]@{firstMs=$first.firstDrawing.ms;indexMs=$first.index.elapsed;indexCache=$first.index.indexCache;baseMs=$first.scene.base.elapsed;sceneMs=$first.scene.elapsed;
+            [ordered]@{firstMs=$first.firstDrawing.ms;firstFrameMs=$first.firstFrame.ms;sceneFrameMs=$first.sceneFrame.ms;
+                observedGeometryMs=(Read-Js 'window.openingVisibleMs??null');sourceStamp=$first.index.stamp;
+                indexMs=$first.index.elapsed;indexCache=$first.index.indexCache;baseMs=$first.scene.base.elapsed;sceneMs=$first.scene.elapsed;
                 parts=$first.scene.parts;curves=$first.scene.proceduralParts;triangles=$first.scene.triangles;phases=$first.index.phases;samples=$samples} | ConvertTo-Json -Depth 5 -Compress
             if($WaitCatalogPublication){
                 $state=Wait-Viewer 60 'plantaMinimaStatus.index.indexSaved!==undefined'
@@ -1001,7 +1077,40 @@ try {
                     focusExpected=$near.scene.focusExpected;focusMs=$near.scene.focusElapsed;
                     detail=$near.scene.detail;parts=$near.scene.parts;reused=$near.scene.reusedParts;errors=$near.scene.errors} | ConvertTo-Json -Compress
             }
+            if($NavigationRoute){
+                $positions = Get-Content -LiteralPath $NavigationRoute -Raw -Encoding UTF8 | ConvertFrom-Json
+                if(!$positions.Count -or $positions.Count -gt 100){throw 'El banco necesita entre 1 y 100 encuadres.'}
+                foreach($point in $positions){
+                    if($point.name -isnot [string] -or $point.x -lt .1 -or $point.x -gt .9 -or $point.y -lt .1 -or $point.y -gt .9 -or
+                        $point.steps -isnot [int] -or $point.steps -lt 1 -or $point.steps -gt 30 -or $point.turn -lt -3 -or $point.turn -gt 3){
+                        throw 'Encuadre de banco fuera de rango.'
+                    }
+                    Read-Js 'document.querySelector("#toolbar [data-action=zoom]").click();document.querySelector("#toolPopup [data-action=home]").click()' | Out-Null
+                    Read-Js 'new Promise(resolve=>setTimeout(()=>resolve(true),100))' | Out-Null
+                    Wait-Viewer 120 '(plantaMinimaStatus.phase==="done" || plantaMinimaStatus.phase==="refining")' | Out-Null
+                    $prior = Read-Js 'plantaMinimaStatus.request'
+                    $rect = Read-Js 'document.querySelector("#meshView").getBoundingClientRect().toJSON()'
+                    $x = [Math]::Round($rect.left + $rect.width * $point.x)
+                    $y = [Math]::Round($rect.top + $rect.height * $point.y)
+                    $timer = [Diagnostics.Stopwatch]::StartNew()
+                    for($step=0;$step -lt $point.steps;$step++){
+                        Invoke-Cdp 'Input.dispatchMouseEvent' @{type='mouseWheel';x=$x;y=$y;deltaX=0;deltaY=-120} | Out-Null
+                    }
+                    if($point.turn){
+                        $heading = if($point.turn -gt 0){'ArrowRight'}else{'ArrowLeft'}
+                        Invoke-Cdp 'Input.dispatchKeyEvent' @{type='keyDown';key=$heading;code=$heading;modifiers=2} | Out-Null
+                        Start-Sleep -Milliseconds (90*[Math]::Abs($point.turn))
+                        Invoke-Cdp 'Input.dispatchKeyEvent' @{type='keyUp';key=$heading;code=$heading;modifiers=2} | Out-Null
+                    }
+                    $near=Wait-Viewer 120 "plantaMinimaStatus.request>$prior && plantaMinimaStatus.phase==='done'"
+                    [ordered]@{view=$point.name;settledMs=$timer.ElapsedMilliseconds;sceneFrameMs=$near.sceneFrame.ms;
+                        firstDetailMs=$near.scene.firstDetail;focusMs=$near.scene.focusElapsed;parts=$near.scene.parts;
+                        triangles=$near.scene.triangles;detail=$near.scene.detail;focused=$near.scene.focusedParts;
+                        errors=$near.scene.errors;camera=$near.camera} | ConvertTo-Json -Depth 4 -Compress
+                }
+            }
             if($RequirePreparedVideo){
+                if((Read-Js 'plantaMinimaStatus.review.views') -ne 0){throw 'La prueba de video necesita un perfil de lector sin vistas guardadas.'}
                 Read-Js 'document.querySelector("#toolbar [data-action=zoom]").click();document.querySelector("#toolPopup [data-action=home]").click()' | Out-Null
                 Wait-Viewer 60 'plantaMinimaStatus.phase==="done"' | Out-Null
                 $save=@'
@@ -1037,6 +1146,7 @@ try {
                 Wait-Viewer 12 'preparedPlayer.readyState>=2&&preparedPlayer.videoWidth===320&&Math.abs(preparedPlayer.duration-.6)<.04' | Out-Null
                 "PASS exportación de dos vistas reales con el mismo encuadre · $($videoTimer.ElapsedMilliseconds) ms"
                 Read-Js 'plantaMinimaStatus.review.lastVideo??null' | ConvertTo-Json -Compress
+                Read-Js 'document.querySelector("#reviewClose").click()' | Out-Null
             }
             if($BenchmarkDetail){
                 foreach($point in @(@{x=708;y=460},@{x=875;y=506},@{x=708;y=460})){

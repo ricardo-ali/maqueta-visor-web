@@ -11,7 +11,7 @@ command = Quote(powershell) & " -NoLogo -NoProfile -WindowStyle Hidden -File " &
 On Error Resume Next
 result = shell.Run(command, 0, True)
 If Err.Number <> 0 Or result <> 0 Then
-    MsgBox "No se pudo iniciar el lector local. Abri Abrir-PlantaMinima.cmd para ver el detalle.", vbExclamation, "Planta Minima"
+    MsgBox "No se pudo iniciar el lector local. Para elegir una maqueta desde el navegador, abri PlantaMinima.html. Abrir-PlantaMinima.cmd muestra el detalle del error.", vbExclamation, "Planta Minima"
     WScript.Quit 1
 End If
 

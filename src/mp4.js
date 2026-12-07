@@ -11,7 +11,7 @@ async function mp4Configuration({width,height,fps,quality,hevc=false}){
     return null;
 }
 
-async function createMp4Encoder({width,height,fps,frameCount,quality,hevc=false}){
+async function createMp4Encoder({width,height,fps,frameCount,quality,signal,hevc=false}){
     const config=await mp4Configuration({width,height,fps,quality,hevc});
     const codec=hevc?"HEVC":"H.264";
     if(!config)throw new Error(`Este navegador no ofrece ${codec} con estos parámetros.`);
@@ -36,7 +36,10 @@ async function createMp4Encoder({width,height,fps,frameCount,quality,hevc=false}
     const check=()=>{if(failure)throw failure;};
     return {
         async encode(canvas,index){
-            check();if(encoder.encodeQueueSize>=8)await encoder.flush();check();
+            check();
+            const queued=waitForVideoQueue(encoder,signal);
+            if(queued)await queued;
+            check();
             const timestamp=Math.round(index*1e6/fps),frame=new VideoFrame(canvas,{timestamp,duration:Math.round((index+1)*1e6/fps)-timestamp});
             try{encoder.encode(frame,{keyFrame:index%(fps*2)===0});}finally{frame.close();}
         },

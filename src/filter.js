@@ -34,6 +34,41 @@ function createFilterEngine() {
         return { fields:new Set([key]), test: row=>row[key]===expected };
     }
 
+    function anySubstring(values) {
+        const root = { edges: new Map(), match: false };
+        for (const value of values) {
+            let node = root;
+            for (let i = 0; i < value.length; i++) {
+                const character = value[i];
+                if (!node.edges.has(character)) node.edges.set(character, { edges: new Map(), match: false });
+                node = node.edges.get(character);
+            }
+            node.match = true;
+        }
+        const pending = [...root.edges.values()];
+        for (const node of pending) node.fallback = root;
+        for (let i = 0; i < pending.length; i++) {
+            const node = pending[i];
+            for (const [character, child] of node.edges) {
+                let tail = node.fallback;
+                while (tail !== root && !tail.edges.has(character)) tail = tail.fallback;
+                child.fallback = tail.edges.get(character) ?? root;
+                child.match ||= child.fallback.match;
+                pending.push(child);
+            }
+        }
+        return text => {
+            let node = root;
+            for (let i = 0; i < text.length; i++) {
+                const character = text[i];
+                while (node !== root && !node.edges.has(character)) node = node.fallback;
+                node = node.edges.get(character) ?? root;
+                if (node.match) return true;
+            }
+            return false;
+        };
+    }
+
     function compile(root) {
         const fields = new Set();
         let count = 0;
@@ -42,6 +77,26 @@ function createFilterEngine() {
             if (Array.isArray(node.children)) {
                 if (!node.children.length || !["AND", "OR"].includes(node.join)) throw new Error("Cada grupo debe tener condiciones y una unión AND u OR.");
                 const first = node.children[0];
+                if (node.join === "OR" && first.op === "Contiene" && node.children.length >= 32 &&
+                    typeof first.field === "string") {
+                    const field = fieldName(first.field);
+                    const values = new Set();
+                    const eligible = field && node.children.every(row => {
+                        if (row.op !== "Contiene" || typeof row.field !== "string" || fieldName(row.field) !== field ||
+                            Array.isArray(row.children)) return false;
+                        const value = normalize(row.value);
+                        if (!value || !row.literal && /[*%]/.test(value)) return false;
+                        values.add(value);
+                        return true;
+                    });
+                    if (eligible && values.size >= 32 && depth < 16 &&
+                        [...values].reduce((length, value) => length + value.length, 0) <= 32768) {
+                        if ((count += node.children.length) > 1024) throw new Error("El filtro excede los límites de tamaño o profundidad.");
+                        fields.add(field);
+                        const matches = anySubstring(values);
+                        return row => matches(row[field] ?? "");
+                    }
+                }
                 if (node.join === "OR" && first.op === "Igual" && node.children.every(row => row.op === "Igual" &&
                     fieldName(row.field) === fieldName(first.field) && !/[*%]/.test(row.value))) {
                     const field = fieldName(first.field);

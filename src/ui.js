@@ -24,8 +24,8 @@
     const walkMetersPerSecond=5.6;
     const rifle=$("walkRifle"),flash=$("walkFlash");
     let recoilAnimation,flashAnimation,lastShot=-Infinity;
-    let queueStarted=0,firstDrawing,openingStarted=0,openingSummary,previewCoveragePending=false;
-    let refreshTimer, refreshWorker, refreshingModel=false, modelStamp;
+    let queueStarted=0,firstDrawing,firstFrame,sceneFrame,openingStarted=0,openingRequestedAt=0,openingSummary,previewCoveragePending=false;
+    let refreshTimer, refreshWorker, refreshingModel=false, modelStamp, restore3d=false;
     let sceneInbox=[],sceneInboxAt=0,sceneInboxFrame=0,sceneUploadMs=4;
     let reviewSerial=0, reviewRequests=new Map(), projectExtent, activeModelFile, appearanceHidden=new Set();
     const review = createReviewTools({
@@ -95,7 +95,7 @@
     Object.defineProperty(window, "plantaMinimaStatus", { get: () => ({ state, phase: meshPhase, index, scene: telemetry,
         request, viewport: { ...viewport }, camera: camera && { ...camera, ...angles }, mode: meshMode ? "3d" : "plan",
         visible: drawData?.ids.length || 0, logo: logoLoop ? logoAngle : null,
-        firstDrawing,coverage:renderer?.coverage(),selected: selectedIds.size, isolated: isolatedIds?.size ?? null, hidden: hiddenIds.size,
+        firstDrawing,firstFrame,sceneFrame,coverage:renderer?.coverage(),selected: selectedIds.size, isolated: isolatedIds?.size ?? null, hidden: hiddenIds.size,
         indexedAttributeGroups,attributeSelectionMs,walk: walkReady ? "walking" : walking ? "target" : null, review:review.status(),
         error: $("errorBox").hidden ? "" : $("errorBox").textContent }) });
 
@@ -122,13 +122,14 @@
         for(const input of $("aspects").querySelectorAll("input"))input.checked=enabled(input.dataset.aspect);
     }
 
-    let previousMinimum;
+    let previousMinimum, groundSampling=false;
     function updateAppearance(settings) {
         for (const name of ["background", "fov", "groundColor", "compass", "selectionMode", "measureUnit", "measurePrecision","textureMode","minimumPixels","openView","lighting","ambient"]) $(name).value = settings[name];
         $("ambient").disabled = settings.lighting === "flat";
         $("wheelGain").value = settings.navigation.zoom;
         for (const name of ["ground", "transparency","contours","selectByPart"]) $(name).checked = settings[name];
         $("groundColorRow").hidden = !settings.ground;
+        if(!settings.ground&&groundSampling)setGroundSampling(false);
         $("controlPanel").hidden = !settings.controlsVisible;
         $("workspace").classList.toggle("panel-visible", settings.controlsVisible);
         const panelToggle = $("toolbar").querySelector('[data-action="panel"]');
@@ -289,10 +290,10 @@
     }
 
     let refreshReject;
-    function load(file, directory = null) {
+    function load(file, directory = null, started = performance.now()) {
         discardSceneMessages();
         clearTimeout(refreshTimer);refreshWorker?.terminate();refreshWorker=null;refreshReject?.();refreshReject=null;
-        refreshingModel=false;modelStamp=null;
+        refreshingModel=false;modelStamp=null;restore3d=false;
         previewCoveragePending=false;partVisibilitySettings=null;
         clearTimeout(cameraSaveTimer);saveLastCamera();restoredCamera=null;
         clearTimeout(viewTimer);
@@ -305,6 +306,7 @@
         worker = null;
         stopStartupLogo();
         stopNavigationModes();
+        $("sampleGround").disabled=true;
         preview3d = false;
         projectExtent=null;activeModelFile=file;appearanceHidden=new Set();
         review.initialize(file ? directory?.remote?.base?.split("/").at(-2) ?? ((file.webkitRelativePath || file.name) + ":" + file.size) : null);
@@ -340,7 +342,8 @@
         canvas.hidden = false;
         canvas3d.hidden = true;
         state = file ? "loading" : "empty";
-        openingStarted = performance.now(); firstDrawing = null;openingSummary=null;
+        openingStarted=performance.now();openingRequestedAt=started;
+        firstDrawing=firstFrame=sceneFrame=null;openingSummary=null;
         const entry=source;
         if(entry?.remote){
             localStateApi(entry.remote.base+"opening-summary","GET",8192).then(data=>{
@@ -540,7 +543,14 @@
         }
     }
 
-    async function openHandle(root) {
+    let routeOpen;
+    function startRouteOpen(){
+        routeOpen?.abort();
+        routeOpen=new AbortController();
+        return routeOpen.signal;
+    }
+
+    async function openHandle(root,signal,started) {
         let data = root, channel;
         try { channel = await data.getFileHandle("octree.bytes"); }
         catch (error) {
@@ -556,7 +566,9 @@
             const directory = await folders.get(name);
             return (await directory.getFileHandle(filename)).getFile();
         };
-        load(await channel.getFile(), { get });
+        const file=await channel.getFile();
+        signal.throwIfAborted();
+        load(file,{get},started);
         $("modelsDialog").close();
     }
 
@@ -571,32 +583,35 @@
     }
 
     async function openDirectory(route) {
+        const started=performance.now();
+        const signal=startRouteOpen();
         showRouteHint("");
         try {
             if (directSession) {
                 showRouteHint(`Abriendo ${route.name}…`);
                 const response = await fetch("/api/model", { method: "POST", mode: "same-origin",
                     headers: { "X-PlantaMinima-Session": directSession, "Content-Type": "application/json" },
-                    body: JSON.stringify({ path: route.path }), redirect: "error" });
+                    body: JSON.stringify({ path: route.path }), redirect: "error",signal });
                 const model = await response.json();
+                signal.throwIfAborted();
                 if (!response.ok) throw new Error(model.error || "El servicio local no pudo abrir la maqueta.");
                 if (!/^[0-9a-f]{64}$/.test(model.id) || !Number.isSafeInteger(model.bytes) || model.bytes < 1) {
                     throw new Error("Respuesta de apertura no válida.");
                 }
                 const base = `${location.origin}/api/model/${model.id}/`;
-                load({ size: model.bytes, url: base + "octree.bytes" }, { remote: { base, session: directSession,network:model.network===true,stamp:model.stamp } });
+                load({ size: model.bytes, url: base + "octree.bytes" }, { remote: { base, session: directSession,network:model.network===true,stamp:model.stamp } },started);
                 $("modelMaintenance").hidden=false;
                 $("modelsDialog").close();
                 return;
             }
             const saved = await preferences.routeHandle(route);
             if (saved && matchesRouteFolder(route, saved.name) && await saved.queryPermission({ mode: "read" }) === "granted") {
-                try { await openHandle(saved); return; }
+                try { await openHandle(saved,signal,started); return; }
                 catch (error) { if (!["NotFoundError", "NotReadableError"].includes(error.name)) throw error; }
             }
-            showRouteHint("Iniciá el visor con Abrir-PlantaMinima.cmd para abrir las rutas guardadas directamente.");
+            showRouteHint("Usá Abrir carpeta… para elegir la maqueta. La apertura directa de rutas requiere el lector local.");
         } catch (error) {
-            if (error.name === "AbortError") { showRouteHint(""); return; }
+            if (signal.aborted || error.name === "AbortError") return;
             showRouteHint("No se pudo abrir la carpeta. " + error.message);
         }
     }
@@ -634,16 +649,26 @@
         renderer = createMeshRenderer(canvas3d, () => {
             stopStartupLogo();
             if (meshMode) {
+                restore3d = true;
                 meshMode = false;
+                if(groundSampling)setGroundSampling(false);
+                $("sampleGround").disabled=true;
+                discardSceneMessages();
                 scenePlan = displayedPlan = null;
                 setMeshPhase("idle");
                 worker?.postMessage({ type: "scene-cancel" });
                 canvas.hidden = false;
                 canvas3d.hidden = true;
-                showError("Se interrumpió WebGL. Podés volver a elegir Perspectiva.");
+                showError("Se interrumpió WebGL. El visor recuperará la vista al restablecerse.");
                 queueView();
             }
-        }, () => { if (state !== "ready" && !drawData) showStartupLogo(); });
+        }, () => {
+            if(restore3d&&(index?.geometryParts||preview3d)){
+                restore3d=false;
+                $("errorBox").hidden=true;
+                enter3d(false,true);
+            }else if(state==="empty"||state==="error")showStartupLogo();
+        });
         renderer.selectionStyle(preferences.current.selectionMode);
         renderer.aspectNames(aspectNames);
         renderer.aspects(disabledAspects);
@@ -696,6 +721,7 @@
         try { ensureRenderer(); }
         catch (error) { showError(error.message); queueView(); return; }
         meshMode = true;
+        $("sampleGround").disabled=false;
         canvas.hidden = true;
         canvas3d.hidden = false;
         if (resetFrame) fit(true);
@@ -775,6 +801,7 @@
             if (scenePlan?.revision===next.revision && insideSceneMargin(scenePlan, next) && (!close || scenePlan.close?.id === close.id) &&
                 detail <= scenePlan.detail) return;
             next.preserveDetail = insideSceneMargin(displayedPlan, next, 2);
+            next.requestedAt=performance.now();
             scenePlan = next;
             if(renderer.resumeZone(camera))redraw();
             const residency=renderer.residency();
@@ -820,8 +847,14 @@
         showHeightLegend(meshMode&&projectExtent&&current.textureMode==="height"&&!emphasis&&!review.neutral()?range:null);
         if (meshMode) {
             const options=emphasis||review.neutral()?{...current,background:"light",groundColor:"#a7a7a7",groundOpacity:emphasis ? .4 : 1,textureMode:"normal"}:current;
-            renderer.draw(camera,angles,viewport,{...options,elevationRange:range},
+            const submitted=renderer.draw(camera,angles,viewport,{...options,elevationRange:range},
                 groundLevel,navigationDepth(camera,angles,viewport,preferences.current.fov,navigationAnchor),modelReach,review.points(),true);
+            if(submitted>0){
+                const now=performance.now();
+                firstFrame??={ms:now-openingRequestedAt,beforeIndex:state==="loading"};
+                if(scenePlan===displayedPlan&&scenePlan?.requestedAt!=null&&sceneFrame?.request!==request)
+                    sceneFrame={request,ms:now-scenePlan.requestedAt};
+            }
             review.overlays(projectReviewPoint);
         } else {
             if($("reviewOverlay").hasChildNodes())$("reviewOverlay").replaceChildren();
@@ -1138,6 +1171,7 @@
         if (animation) cancelAnimationFrame(animation);
         animation = 0;
         zoomMode = walking = walkReady = false;
+        if(groundSampling)setGroundSampling(false);
         releaseWalkMouse();
         setRifle(false);
         setTargeting(false);
@@ -1148,6 +1182,12 @@
     function setTargeting(active) {
         canvas.classList.toggle("targeting", active);
         canvas3d.classList.toggle("targeting", active);
+    }
+
+    function setGroundSampling(active){
+        groundSampling=active;
+        $("sampleGround").setAttribute("aria-pressed",String(active));
+        setTargeting(active);
     }
 
     function armZoom() {
@@ -1390,6 +1430,7 @@
             return;
         }
         if(event.key==="Escape"){
+            if(groundSampling){setGroundSampling(false);event.preventDefault();return;}
             const releaseMouse=walkReady&&walkMouse.active;
             if(releaseMouse){releaseWalkMouse();event.preventDefault();}
             if(review.mode()){review.cancel();event.preventDefault();}
@@ -1562,9 +1603,21 @@
             }
             if (pointer.button !== 1 && !pointer.moved && event.type === "pointerup" && state === "ready" && (!meshMode||renderer.currentModel()) &&
                 !event.altKey && !event.shiftKey) {
-                if(meshMode)flushViewport();
+                if(meshMode){
+                    if(groundSampling)paintViewport();
+                    else flushViewport();
+                }
                 const locked=document.pointerLockElement===canvas3d;
                 const hitRay=()=>locked?rayAt(viewport.width/2,viewport.height/2):pointerRay(event.clientX,event.clientY);
+                if(meshMode&&groundSampling&&pointer.button===0){
+                    if(Number.isFinite(renderer.hit(hitRay(),!preferences.current.transparency))){
+                        const rect=canvas3d.getBoundingClientRect();
+                        const color=renderer.sampleColor(Math.floor((event.clientX-rect.left)*canvas3d.width/rect.width),
+                            Math.floor((event.clientY-rect.top)*canvas3d.height/rect.height));
+                        if(color){preferences.save({groundColor:color});setGroundSampling(false);}
+                    }
+                    pointer=null;surface.classList.remove("dragging");return;
+                }
                 if (meshMode && pointer.button===0 && review.mode()) {
                     const ray=hitRay(), hit={snap:review.mode()==="vertex"};
                     const distance=renderer.hit(ray,!preferences.current.transparency,hit);
@@ -1648,6 +1701,9 @@
         quantities:()=>state==="ready"&&review.quantities() });
     labelIcon($("closeModels"), "x", "Cerrar listado");
     $("closeModels").addEventListener("click", () => $("modelsDialog").close());
+    $("modelsDialog").addEventListener("close",event=>{
+        if(!event.currentTarget.open)routeOpen?.abort();
+    });
     for (const tab of $("controlTabs").children) {
         tab.addEventListener("click", () => preferences.save({ controlTab: tab.id.slice(3) }));
         tab.addEventListener("keydown", event => {
@@ -2054,6 +2110,23 @@
         if (event.target.files.length) openDirectoryFiles(event.target.files);
         event.target.value = "";
     });
+    $("openModelFolder").hidden=!!directSession;
+    $("openModelFolder").addEventListener("click", async () => {
+        const signal=startRouteOpen();
+        showRouteHint("");
+        if (typeof window.showDirectoryPicker !== "function") {
+            $("folder").click();
+            return;
+        }
+        try {
+            const root=await window.showDirectoryPicker({id:"planta-minima-modelo",mode:"read"});
+            await openHandle(root,signal,performance.now());
+        } catch (error) {
+            if(signal.aborted||error.name==="AbortError")return;
+            showRouteHint(error.name==="NotFoundError"?"La carpeta elegida no contiene el índice de una maqueta.":
+                "No se pudo abrir la carpeta. "+error.message);
+        }
+    });
     $("file").addEventListener("change", event => {
         const [file] = event.target.files;
         if (file) { $("modelsDialog").close(); load(file); }
@@ -2112,10 +2185,27 @@
     }
     $("cacheStatus").onclick=()=>modelCache("GET");
     $("clearModelCache").onclick=()=>modelCache("DELETE");
+    labelIcon($("sampleGround"),"pipette","Tomar color de una superficie");
+    $("sampleGround").onclick=()=>{
+        if(!meshMode||!preferences.current.ground)return;
+        const activate=!groundSampling;
+        if(activate){review.cancel();stopNavigationModes();}
+        setGroundSampling(activate);
+    };
+    $("about").onclick=()=>{
+        $("aboutLicense").setAttribute("aria-expanded","false");
+        $("aboutLicenseText").hidden=true;
+        $("aboutDialog").showModal();
+    };
+    $("aboutLicense").onclick=()=>{
+        const expanded=$("aboutLicenseText").hidden;
+        $("aboutLicenseText").hidden=!expanded;
+        $("aboutLicense").setAttribute("aria-expanded",String(expanded));
+    };
     $("saveDiagnostics").onclick=()=>{
-        const {scene,index,firstDrawing,viewport,coverage,attributeSelectionMs,indexedAttributeGroups}=window.plantaMinimaStatus;
+        const {scene,index,firstDrawing,firstFrame,sceneFrame,viewport,coverage,attributeSelectionMs,indexedAttributeGroups}=window.plantaMinimaStatus;
         const report={version:$("startupTitle").textContent.trim(),source:source?.remote?.network?"red":"local",
-            firstDrawing,index,scene,viewport,coverage,attributeSelectionMs,indexedAttributeGroups};
+            firstDrawing,firstFrame,sceneFrame,index,scene,viewport,coverage,attributeSelectionMs,indexedAttributeGroups};
         const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
         const link=document.createElement("a");link.href=url;link.download="PlantaMinima-diagnostico.json";link.click();
         setTimeout(()=>URL.revokeObjectURL(url),1000);

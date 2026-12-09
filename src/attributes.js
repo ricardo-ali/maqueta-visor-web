@@ -64,6 +64,30 @@ function createAttributeReader(model, read) {
         return valueBits(valueHash(value)).every(bit=>mask.charCodeAt(bit>>>3)&(1<<(bit&7)));
     }
 
+    function exactMembership(values){
+        const hashes=[...values].map(valueHash), prefixes=new Set(hashes.map(hash=>hash>>>8));
+        const bits=hashes.map(valueBits);
+        return encoded=>{
+            if(!encoded)return false;
+            try{
+                if(encoded.startsWith("[")){
+                    const names=JSON.parse(encoded);
+                    return !Array.isArray(names)||names.some(name=>values.has(name));
+                }
+                if(encoded.startsWith("~")){
+                    const known=atob(encoded.slice(1));
+                    if(!known.length||known.length%3)return true;
+                    for(let at=0;at<known.length;at+=3){
+                        if(prefixes.has((known.charCodeAt(at)<<16)|(known.charCodeAt(at+1)<<8)|known.charCodeAt(at+2)))return true;
+                    }
+                    return false;
+                }
+                const mask=atob(encoded);
+                return mask.length!==512||bits.some(row=>row.every(bit=>mask.charCodeAt(bit>>>3)&(1<<(bit&7))));
+            }catch{return true;}
+        };
+    }
+
     function packFingerprints(hashes){
         const ordered=Uint32Array.from(hashes).sort(), bytes=new Uint8Array(ordered.length*3);
         for(let i=0;i<ordered.length;i++){
@@ -317,7 +341,7 @@ function createAttributeReader(model, read) {
                                 if(exactValues.size>96||value.length>256)exactValues=null;
                             }
                         }
-                        if(value!==exact.value)continue;
+                        if(exact.values?!exact.values.has(value):value!==exact.value)continue;
                         const uid=uidValue().toLowerCase();
                         if(!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(uid))continue;
                         matches.push(explain?{uid,matching:[[title,raw]]}:{uid,values:rowValues(row,global,local,start)});
@@ -376,7 +400,7 @@ function createAttributeReader(model, read) {
         }
         await Promise.all(Array.from({length: Math.min(lanes, upper.length)}, lane));
     }
-    return { lookup, lookupMany, scan, mayContain, mayContainText, reset(){dictionary=mapping=null;groups.clear();} };
+    return { lookup, lookupMany, scan, mayContain, mayContainText, exactMembership, reset(){dictionary=mapping=null;groups.clear();} };
 }
 
 if (typeof module === "object" && module.exports) module.exports = createAttributeReader;

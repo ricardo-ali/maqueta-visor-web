@@ -1,28 +1,32 @@
 function createMeshReader(model, planner, rays) {
     const MiB = 1024 * 1024;
-    const nodeLimit = 48 * MiB;
-    const maximumParts = 2400;
-    const maximumNodes = 48;
-    const triangleBudget = 450_000;
-    const closeTriangleBudget = 2_500_000;
-    const proceduralNodes = 16;
-    const proceduralParts = 1100;
-    const proceduralTriangles = 180_000;
+    const nodeLimit = 96 * MiB;
+    const maximumParts = 4800;
+    const maximumNodes = 96;
+    const triangleBudget = 900_000;
+    const closeTriangleBudget = 5_000_000;
+    const proceduralNodes = 32;
+    const proceduralParts = 2200;
+    const proceduralTriangles = 360_000;
     const key = (a, b, c, d, part) => `${a}:${b}:${c}:${d}:${part}`;
     const fail = message => { throw new Error(message); };
 
-    function plan(projection, camera, pixels, detail = 0, closeId, allow, coverage = 0, clip, backgroundLimit = 0, visibleAspects, minimumPixels=0) {
+    function plan(projection, camera, pixels, detail = 0, closeId, allow, coverage = 0, clip, backgroundLimit = 0, visibleAspects, minimumPixels=0, initial = false) {
         const { catalog, axis } = projection;
-        const candidates = planner.visible(projection, camera, Math.max(minimumPixels,backgroundLimit ? 1.25 : coverage ? Math.max(1.5, pixels - detail - 2) : pixels - detail),
-            backgroundLimit || 6000 + detail * 2000 + coverage * 1200, allow, clip, !!backgroundLimit);
+        const share = initial ? .5 : 1;
+        const trianglesAllowed = triangleBudget * share;
+        const video=!!camera.videoFrusta;
+        const curveDistance=video?Math.max(...camera.videoFrusta.map(frustum=>frustum.distance??0)):camera.frustum?.distance;
+        const candidates = planner.visible(projection, camera, video ? minimumPixels : Math.max(minimumPixels,backgroundLimit ? 1.25 : coverage ? Math.max(1.5, pixels - detail - 2) : pixels - detail),
+            video ? Infinity : backgroundLimit || (12_000 + detail * 4000 + coverage * 2400) * share, allow, clip, !!backgroundLimit,rays.curveDetail(curveDistance));
         const groups = new Map();
         const curves = new Map();
         const surfaces = [];
         const closeNeighbors = [];
         const heights = [];
         const curveHeights = [];
-        let procedural = 0;
-        const eye = !backgroundLimit && camera.frustum?.origin;
+        let procedural = 0, videoParts=0, videoCurves=0;
+        const eye = !video && camera.frustum?.origin;
         for (const item of candidates.items) {
             if (item.flags & 2) procedural++;
             const partSlot = item.id & 65535;
@@ -31,7 +35,7 @@ function createMeshReader(model, planner, rays) {
             const box = partSlot * 6;
             const vertical = 3 - axis;
             const pixelsAcross = item.pixels;
-            let near=item.id===closeId;
+            let near=item.near||item.id===closeId;
             if (eye && pixelsAcross>=8) {
                 const bounds=chunk.bounds;
                 const dx=Math.max(0,bounds[box]-eye[0],eye[0]-bounds[box+3]);
@@ -39,7 +43,7 @@ function createMeshReader(model, planner, rays) {
                 const dz=Math.max(0,bounds[box+vertical]-eye[2],eye[2]-bounds[box+vertical+3]);
                 const distance2=dx*dx+dy*dy+dz*dz;
                 near ||= distance2<=planner.nearDetailRadius**2;
-                if (near && item.id!==closeId && pixelsAcross>=12)closeNeighbors.push({id:item.id,score:item.weight/(1+distance2*.006)});
+                if (!backgroundLimit&&near&&item.id!==closeId&&pixelsAcross>=12)closeNeighbors.push({id:item.id,score:item.weight/(1+distance2*.006)});
             }
             let queued = false;
             let queuedCurve = false;
@@ -49,50 +53,60 @@ function createMeshReader(model, planner, rays) {
                 if (!(color >>> 24)) return;
                 const id = key(chunk.uid[uid], chunk.uid[uid + 1], chunk.uid[uid + 2], chunk.uid[uid + 3], row[at]);
                 if (row[at + 6] >>> 31) {
+                    const bounds=catalog.proceduralBox(row[at + 4]);
+                    if(clip&&!planner.overlapsClip(bounds,axis,clip,0,.0011))return;
                     const path = `proceduralnodes/${row[at + 2]}.bytes`;
                     let group = curves.get(path);
                     if (!group) { group = { path, procedural: true, score: 0, near:0, parts: new Map() }; curves.set(path, group); }
-                    group.parts.set(id, { color, bounds: catalog.proceduralBox(row[at + 4]), scale: item.scale, sourceTriangles: row[at + 3], objectId: item.id, partId: row[at], near, aspect });
+                    const part={color,bounds,scale:item.scale,sourceTriangles:row[at+3],objectId:item.id,partId:row[at],near,aspect};
+                    if(video)videoCurves++;
+                    group.parts.set(id,part);
                     group.score += item.weight;
                     if(near)group.near+=item.weight*(item.id===closeId?5:2);
                     queuedCurve = true;
                     return;
                 }
                 const finer = !backgroundLimit && item.id !== closeId && pixelsAcross >= 80 - detail * 21 && row[at + 5] > 0 &&
-                    row[at + 5] <= Math.max(4096 + detail * 2048, row[at + 3] * (4 + detail * 3));
+                    row[at + 5] <= Math.max(8192 + detail * 4096, row[at + 3] * (8 + detail * 6)) * share;
                 const count = row[at + (finer ? 5 : 3)];
-                if (count > triangleBudget) return;
+                if (!video && count > trianglesAllowed) return;
                 const level = row[at + 6] >>> (finer ? 8 : 0) & 255;
                 const node = row[at + (finer ? 4 : 2)];
                 const path = `lod${level}nodes/${node}.bytes`;
                 let group = groups.get(path);
                 if (!group) { group = { path, score: 0, parts: [], selected: new Map() }; groups.set(path, group); }
                 const part = { id, count, color, objectId: item.id, partId: row[at], aspect, bounds: chunk.bounds.subarray(box, box + 6) };
-                if (count > 8192 && pixelsAcross >= 80 && item.weight >= 7) surfaces.push({ group, part });
+                if(video){group.selected.set(id,part);videoParts++;}
+                else if (count > 8192 && pixelsAcross >= 80 && item.weight >= 7) surfaces.push({ group, part });
                 else {
                     group.parts.push(part);
                     group.score += item.weight / Math.sqrt(1 + count / 256);
                 }
                 queued = true;
             });
-            if (queued) heights.push((chunk.bounds[box + vertical] + chunk.bounds[box + vertical + 3]) / 2);
-            else if (queuedCurve) curveHeights.push((chunk.bounds[box + vertical] + chunk.bounds[box + vertical + 3]) / 2);
+            if(!video){
+                if (queued) heights.push((chunk.bounds[box + vertical] + chunk.bounds[box + vertical + 3]) / 2);
+                else if (queuedCurve) curveHeights.push((chunk.bounds[box + vertical] + chunk.bounds[box + vertical + 3]) / 2);
+            }
         }
+        if(video)return {groups:[...Array.from(groups.values(),({path,selected:parts})=>({path,parts})),...curves.values()],
+            meshDeferred:[],meshExtra:[],curveExtra:[],parts:videoParts+videoCurves,proceduralPlanned:videoCurves,procedural,eligible:candidates.eligible,
+            pixelsPerUnit:camera.width/camera.span,origin:[camera.x,camera.y,camera.z],axis,clip};
         // Preserve large pieces for orientation without letting them consume the
         // budget, then favor groups that deliver several visible pieces per read.
         const selected = [];
         let triangles = 0, parts = 0;
-        function admit(group, part, ceiling = triangleBudget) {
-            if (group.selected.has(part.id) || parts >= maximumParts || triangles + part.count > ceiling) return;
+        function admit(group, part, ceiling = trianglesAllowed) {
+            if (group.selected.has(part.id) || parts >= maximumParts * share || triangles + part.count > ceiling) return;
             if (!group.selected.size) {
-                if (selected.length >= maximumNodes) return;
+                if (selected.length >= maximumNodes * share) return;
                 selected.push(group);
             }
             group.selected.set(part.id, part);
             triangles += part.count;
             parts++;
         }
-        for (const { group, part } of surfaces) admit(group, part, triangleBudget * .50);
+        for (const { group, part } of surfaces) admit(group, part, trianglesAllowed * .50);
         const ranked = [...groups.values()].filter(group => group.parts.length).sort((a, b) => b.score - a.score);
         for (const group of ranked) for (const part of group.parts) admit(group, part);
         for (const { group, part } of surfaces) admit(group, part);
@@ -108,7 +122,7 @@ function createMeshReader(model, planner, rays) {
         const curveGroups = [], curveExtra = [];
         let count = 0;
         for (const group of [...curves.values()].sort((a,b)=>b.score+b.near-a.score-a.near)) {
-            const take = curveGroups.length < proceduralNodes ? Math.min(150, proceduralParts - count) : 0;
+            const take = curveGroups.length < proceduralNodes * share ? Math.min(300 * share, proceduralParts * share - count) : 0;
             const base = new Map(), more = new Map();
             if(take && group.near)for(const [id,part] of group.parts) if(part.near && base.size<take)base.set(id,part);
             for(const [id,part] of group.parts) if(!base.has(id))(base.size<take?base:more).set(id,part);
@@ -118,7 +132,7 @@ function createMeshReader(model, planner, rays) {
             }
             if (more.size) curveExtra.push({ ...group, parts: more });
         }
-        for (const group of curveGroups) group.triangleLimit = Math.floor(proceduralTriangles * group.parts.size / Math.max(1, count));
+        for (const group of curveGroups) group.triangleLimit = Math.floor(proceduralTriangles * share * group.parts.size / Math.max(1, count));
         const order = [];
         for (let mesh = 0, curve = 0; mesh < meshGroups.length || curve < curveGroups.length;) {
             if (mesh < meshGroups.length) order.push(meshGroups[mesh++]);
@@ -130,16 +144,17 @@ function createMeshReader(model, planner, rays) {
         centerHeights.sort((a, b) => a - b);
         return { groups: order, meshDeferred, meshExtra, curveExtra, parts: parts + count, triangles, procedural, proceduralPlanned: count,
             eligible: candidates.eligible, pixelsPerUnit: camera.width / camera.span,
-            closeNeighbors: closeNeighbors.sort((a,b)=>b.score-a.score||a.id-b.id).slice(0,32).map(item=>item.id),
-            origin: [camera.x, camera.y, centerHeights[centerHeights.length >>> 1] ?? 0], axis };
+            closeNeighbors: closeNeighbors.sort((a,b)=>b.score-a.score||a.id-b.id).slice(0,64).map(item=>item.id),
+            origin: [camera.x, camera.y, centerHeights[centerHeights.length >>> 1] ?? 0], axis, clip };
     }
 
-    function detailCandidates(projection, objectId, visibleAspects, allowPart = () => true) {
+    function detailCandidates(projection, objectId, visibleAspects, clip, allowPart = () => true) {
         const { catalog } = projection;
         const chunk = catalog.chunks[objectId >>> 16];
         const slot = objectId & 65535;
         const uid = chunk.uid.subarray(slot * 4, slot * 4 + 4);
         const bounds = chunk.bounds.subarray(slot * 6, slot * 6 + 6);
+        if(clip&&!planner.overlapsClip(bounds,projection.axis,clip))return [];
         const candidates = [];
         catalog.geometryParts(objectId, (row, at, aspect) => {
             if(visibleAspects?.has(aspect))return;
@@ -152,9 +167,9 @@ function createMeshReader(model, planner, rays) {
         return candidates;
     }
 
-    function closeGroups(projection, objectId, availableMemory, visibleAspects) {
-        const triangles = Math.min(closeTriangleBudget, Math.max(450_000, availableMemory * 650_000));
-        return [...refinementGroups(detailCandidates(projection,objectId,visibleAspects), () => true, triangles, 256, 48).values()];
+    function closeGroups(projection, objectId, availableMemory, visibleAspects, clip) {
+        const triangles = Math.min(closeTriangleBudget, Math.max(900_000, availableMemory * 1_300_000));
+        return [...refinementGroups(detailCandidates(projection,objectId,visibleAspects,clip), () => true, triangles, 512, 96).values()];
     }
 
     function openingGroups(groups,camera,axis){
@@ -194,10 +209,10 @@ function createMeshReader(model, planner, rays) {
         return chosen.concat(scores.map(entry=>entry.group));
     }
 
-    function neighborhoodGroups(projection, neighbors, availableMemory, visibleAspects) {
-        const candidates = neighbors.flatMap(id=>detailCandidates(projection,id,visibleAspects,(fine,base)=>fine<=Math.max(8192,base*6)&&fine<=75_000));
-        const triangles = Math.min(600_000, Math.max(90_000, availableMemory * 78_000));
-        return [...refinementGroups(candidates, () => true, triangles, 240, 24).values()];
+    function neighborhoodGroups(projection, neighbors, availableMemory, visibleAspects, clip) {
+        const candidates = neighbors.flatMap(id=>detailCandidates(projection,id,visibleAspects,clip,(fine,base)=>fine<=Math.max(16_384,base*12)&&fine<=150_000));
+        const triangles = Math.min(1_200_000, Math.max(180_000, availableMemory * 156_000));
+        return [...refinementGroups(candidates, () => true, triangles, 480, 48).values()];
     }
 
     function refinementGroups(items, available, triangleLimit, partLimit, nodeLimit = Infinity) {
@@ -218,31 +233,34 @@ function createMeshReader(model, planner, rays) {
         return groups;
     }
 
-    function* backgroundGroups(plan, alreadyLoaded) {
+    function* backgroundGroups(plan, alreadyLoaded, complete=false) {
         const seen=new Set(), mesh=new Map(), curves=new Map();
-        function add(queue,path,part) {
-            if (seen.has(part.id) || alreadyLoaded(part)) return;
-            seen.add(part.id);
+        function add(queue,path,id,part) {
+            if (seen.has(id) || alreadyLoaded(part)) return;
+            seen.add(id);
             let list=queue.get(path);
-            if(!list){list=[];queue.set(path,list);}
-            list.push(part);
+            if(!list){list=new Map();queue.set(path,list);}
+            list.set(id,part);
         }
-        for(const group of plan.groups)for(const part of group.parts.values())add(group.procedural?curves:mesh,group.path,part);
-        for(const {path,part} of plan.meshDeferred)add(mesh,path,part);
-        for(const {path,part} of plan.meshExtra)add(mesh,path,part);
-        for(const group of plan.curveExtra)for(const part of group.parts.values())add(curves,group.path,part);
+        for(const group of plan.groups)for(const [id,part] of group.parts)add(group.procedural?curves:mesh,group.path,id,part);
+        for(const {path,part} of plan.meshDeferred)add(mesh,path,part.id,part);
+        for(const {path,part} of plan.meshExtra)add(mesh,path,part.id,part);
+        for(const group of plan.curveExtra)for(const [id,part] of group.parts)add(curves,group.path,id,part);
         function* split(queue,procedural) {
+            const triangleLimit=complete||procedural?Infinity:150_000;
+            const partLimit=procedural&&!complete?48:96;
             for(const [path,entries] of queue) {
                 let triangles=0, parts=new Map();
-                for(const part of entries) {
-                    if(parts.size && (parts.size>=96 || triangles+(part.count??0)>180_000)) {
-                        yield {path,parts,procedural,triangleLimit:150_000};
+                for(const [id,part] of entries) {
+                    const count=part.count??part.sourceTriangles??0;
+                    if(parts.size && (parts.size>=partLimit || triangles+count>180_000)) {
+                        yield {path,parts,procedural,triangleLimit};
                         triangles=0;parts=new Map();
                     }
-                    parts.set(part.id,part);
-                    triangles+=part.count??0;
+                    parts.set(id,part);
+                    triangles+=count;
                 }
-                if(parts.size)yield {path,parts,procedural,triangleLimit:150_000};
+                if(parts.size)yield {path,parts,procedural,triangleLimit};
             }
         }
         const surfaces=split(mesh,false), rounded=split(curves,true);
@@ -260,7 +278,7 @@ function createMeshReader(model, planner, rays) {
     }
 
     async function decodeNode(file) {
-        if (file.size > nodeLimit) fail("Nodo comprimido superior a 48 MiB.");
+        if (file.size > nodeLimit) fail("Nodo comprimido superior a 96 MiB.");
         let buffer = new Uint8Array(0);
         const result = await model.decodeFrame(file.stream(), (block, consumed, total) => {
             if (buffer.length < total) {
@@ -348,14 +366,17 @@ function createMeshReader(model, planner, rays) {
             };
             const identity = fits(false), swapped = fits(true);
             if (!identity && !swapped) { omitted++; continue; }
-            entries.push({ mesh, color: part.color, objectId: part.objectId, partId: part.partId, aspect:part.aspect, swap: swapped && (!identity || scene.axis === 1) });
+            const swap=swapped&&(!identity||scene.axis===1);
+            if(scene.clip&&!planner.overlapsClip(boxes,swap?3-scene.axis:scene.axis,scene.clip))continue;
+            entries.push({ mesh, color: part.color, objectId: part.objectId, partId: part.partId, aspect:part.aspect, swap });
             vertexCount += mesh.vertices;
             indexCount += mesh.indices;
         }
         entries.sort((a, b) => (b.color >>> 24) - (a.color >>> 24));
         const vertices = new Float32Array(vertexCount * 3);
         const colors = new Uint8Array(vertexCount * 4);
-        const indices = new Uint32Array(indexCount);
+        // WebGL reserves 0xffff for primitive restart in 16-bit index buffers.
+        const indices = vertexCount <= 65535 ? new Uint16Array(indexCount) : new Uint32Array(indexCount);
         const partBounds = new Float32Array(entries.length * 6), partEnds = new Uint32Array(entries.length);
         const objectIds = new Uint32Array(entries.length), partIds = new Uint32Array(entries.length), aspects=new Uint32Array(entries.length);
         const colorWords = new Uint32Array(colors.buffer);

@@ -363,14 +363,22 @@ function createModelCore() {
             return { uid, parts: chunk.parts[slot], triangles: chunk.triangles[slot], flags: chunk.flags[slot],
                 bounds: Array.from(chunk.bounds.subarray(slot * 6, slot * 6 + 6)) };
         }
-        sample(limit) {
-            const result = new Catalog();
+        sample(limit, includeGeometry = false) {
+            const result = new Catalog(includeGeometry && !!this.geometryRows);
+            if (result.geometryRows) result.aspects = new Map(this.aspects);
             const stride = Math.max(1, Math.ceil(this.count / limit));
             for (let i = 0; i < this.count; i += stride) {
                 const chunk = this.chunks[i >>> 16];
                 const slot = i & 65535;
                 result.add(chunk.bounds.subarray(slot * 6, slot * 6 + 6), chunk.uid.subarray(slot * 4, slot * 4 + 4),
                     chunk.parts[slot], chunk.triangles[slot], chunk.flags[slot]);
+                if (result.geometryRows) this.geometryParts(i, (row, at, aspect) => {
+                    if (row[at+6] >>> 31) {
+                        const bounds = this.proceduralBox(row[at+4]);
+                        const size = [bounds[3]-bounds[0],bounds[4]-bounds[1],bounds[5]-bounds[2]];
+                        result.addProcedural(row[at],row[at+1],row[at+2],row[at+3],bounds,size,aspect);
+                    } else result.addReference(row[at],row[at+1],row[at+2],row[at+3],row[at+4],row[at+5],row[at+6],aspect);
+                });
             }
             return result;
         }

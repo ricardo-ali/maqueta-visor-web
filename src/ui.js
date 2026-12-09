@@ -2,11 +2,11 @@
     const $ = id => document.getElementById(id);
     const canvas = $("map"), canvas3d = $("meshView"), context = canvas.getContext("2d", { alpha: false });
     const planner = createLoadingSimulation();
-    const workerSource = [createModelCore, createLoadingSimulation, createCatalogCache, createGeometryRays, createMeshReader, createProceduralReader,createPreparedMeshCache,createAttributeReader,createFilterEngine,compileSpreadsheetStyles,createSearchPreview]
-        .map(factory => factory.toString()).concat(`(${runViewerWorker.toString()})();`).join("\n");
+    const workerSource=viewerWorkerSource();
     const viewport = { width: 1, height: 1, ratio: 1 };
     const modelFile = /^(?:(?:lod(?:[0-9]|[12][0-9]|3[01])nodes|proceduralnodes)\/[0-9]{1,10}\.bytes|attributeLookupGroups\/(?:AttributeLookupMapping|[0-9]{1,5})\.bytes|attributeStringStore\/attributeStringStore\.bytes|attributes\.xlsx|attributedata\.xlsx)$/i;
-    const attributeLayout = readAttributeLayout(defaultWebPreferences.nativeAttributeLayout);
+    const originalAttributeLayout=readAttributeLayout(defaultWebPreferences.nativeAttributeLayout);
+    let attributeLayout=originalAttributeLayout, attributeGroupsKey;
     const collapsedGroups = new Set([4]);
     const compass = createCompass($("compassView"), orientCompass);
     const filterEngine = createFilterEngine();
@@ -16,12 +16,17 @@
     let attributeSelectionMs=null,indexedAttributeGroups=0,menuRow=null, customLoad, customReady=false, shownAttributes;
     let aspectNames=new Map(), disabledAspects=null, selectedParts=null, selectedPartBounds=null;
     let selectedIds = new Set(), hiddenIds = new Set(), isolatedIds = null, emphasis = false, partVisibilitySettings=null;
+    let paintSelection = selectedIds;
+    const assemblySelections = new Set(), selectionAssemblies = new Map();
+    let excludedUids=[], excludedIds=new Set(), exclusionsKey=null, savingExclusions=false;
     let preview3d = false, zoomMode = false, walking = false, walkReady = false, lastPrefetch = 0, animation = 0;
     const filterDialog = createFilterDialog(filterEngine, filter => beginSearch(filter, true));
     const arrowKeys=new Set(["arrowleft","arrowright","arrowup","arrowdown"]), walkKeys=new Set(["a","d","w","s"]);
     const keyboard={keys:new Set(),frame:0,panDepth:null,shift:false,control:false,point:null};
     const walkMouse={active:false,dx:0,dy:0};
     const walkMetersPerSecond=5.6;
+    const walkEyeHeight=1.8, jumpSpeed=4, gravity=12;
+    let walkJump=null;
     const rifle=$("walkRifle"),flash=$("walkFlash");
     let recoilAnimation,flashAnimation,lastShot=-Infinity;
     let queueStarted=0,firstDrawing,firstFrame,sceneFrame,openingStarted=0,openingRequestedAt=0,openingSummary,previewCoveragePending=false;
@@ -29,16 +34,23 @@
     let sceneInbox=[],sceneInboxAt=0,sceneInboxFrame=0,sceneUploadMs=4;
     let reviewSerial=0, reviewRequests=new Map(), projectExtent, activeModelFile, appearanceHidden=new Set();
     const review = createReviewTools({
-        target:setTargeting, redraw, clip:applyClip, bounds:reviewBounds, selected:()=>[...selectedIds], appearance:applyReviewAppearance,
+        target:setTargeting, redraw, clip:applyClip, bounds:reviewBounds, selected:()=>[...paintSelection], appearance:applyReviewAppearance,
         settings:()=>preferences.current,eye:()=>{const direction=cameraAxes(angles).eye;return viewTarget(camera).map((v,i)=>v+direction[i]*distanceFor(camera));},attributeFields:quantityFields,objectCount:()=>index?.objects??0,
-        identity:reviewIdentity,nativeParts:uids=>requestReview("review-native-parts",{uids}),aspectNames:()=>[...new Set(aspectNames.values())],aspectEntries:()=>aspectNames,query:reviewQuery, cancelQuery:cancelReviewQuery, capture:reviewCapture, restore:reviewRestore, preview:reviewPreview,
+        identity:reviewIdentity,nativeParts:uids=>requestReview("review-native-parts",{uids}),aspectNames:()=>[...new Set(aspectNames.values())],aspectEntries:()=>aspectNames,query:reviewQuery, cancelQuery:cancelReviewQuery, capture:reviewCapture, restore:reviewRestore, preview:reviewPreview,endPreview,visibilityTransition:reviewVisibilityTransition,
         timelineGeometry:async ids=>new Map(await requestReview("review-spatial",{ids})),
-        profile:reviewProfile, notify:showError, customFile:reviewCustomFile, video:(...args)=>exportReviewVideo(...args)
+        profile:reviewProfile, nativeView, hevcSlow:async()=>{
+            const target=source?.remote;
+            if(!target)return false;
+            const response=await fetch("/api/hevc",{headers:{"X-PlantaMinima-Session":target.session},mode:"same-origin",redirect:"error"});
+            return response.ok&&(await response.json()).available;
+        }, notify:showError, customFile:reviewCustomFile, video:(...args)=>exportReviewVideo(...args)
     });
     const initialAngles = { yaw: .55, pitch: .60 };
     let angles = { ...initialAngles };
     let worker, renderer, source, viewTimer, drawPending, pointer, scenePlan, displayedPlan;
     let coverageRevision=0,sceneLoading=false,prefetchLoading=false;
+    let videoReader, viewAfterVideo=false;
+    let activeClip=null, clipPending=false, transitionCoverage, transitionAppearance, transitionVisibility, transitionLocked;
     let camera, frame, modelReach = 0, overviewDistance = 1, groundLevel = 0, drawData, selected, navigationAnchor;
     let selectionTicket = 0, selectedObject, wheelTarget, focused;
     let meshMode = false, request = 0, lastProgress = 0, bytes = 0, moved = false;
@@ -78,6 +90,15 @@
     function reviewProfile(id){
         if(!/^[\da-f]{64}$/.test(id??"")||!directSession)return null;
         return (method,data)=>localStateApi("/api/model/"+id+"/review-state",method,16*1024*1024,data);
+    }
+    async function nativeView(id,file){
+        const target=source?.remote;
+        if(!target||!/^[a-f\d]{64}$/.test(id))throw new Error("La vista original requiere el lector de esta maqueta.");
+        const response=await fetch(target.base+"native-view/"+id,{method:file?"PUT":"GET",body:file,
+            headers:{"X-PlantaMinima-Session":target.session,...(file?{"Content-Type":"application/octet-stream"}:{})},
+            mode:"same-origin",redirect:"error"});
+        if(!response.ok||target!==source?.remote)throw new Error("No se pudo acceder a la vista original del perfil.");
+        if(!file)return new Uint8Array(await response.arrayBuffer());
     }
     function cameraFile(method,value,directory=source){
         if(!directory?.remote)return Promise.resolve(null);
@@ -124,10 +145,15 @@
 
     let previousMinimum, groundSampling=false;
     function updateAppearance(settings) {
+        const groupsKey=JSON.stringify(settings.attributeGroups);
+        if(groupsKey!==attributeGroupsKey){
+            attributeGroupsKey=groupsKey;
+            attributeLayout={categories:originalAttributeLayout.categories,groups:new Map(originalAttributeLayout.groups)};
+            for(const [id,label] of Object.entries(settings.attributeGroups))if(id!=="4")attributeLayout.groups.set(+id,label);
+        }
         for (const name of ["background", "fov", "groundColor", "compass", "selectionMode", "measureUnit", "measurePrecision","textureMode","minimumPixels","openView","lighting","ambient"]) $(name).value = settings[name];
-        $("ambient").disabled = settings.lighting === "flat";
         $("wheelGain").value = settings.navigation.zoom;
-        for (const name of ["ground", "transparency","contours","selectByPart"]) $(name).checked = settings[name];
+        for (const name of ["ground", "transparency","contours","selectByPart","avoidCollisions"]) $(name).checked = settings[name];
         $("groundColorRow").hidden = !settings.ground;
         if(!settings.ground&&groundSampling)setGroundSampling(false);
         $("controlPanel").hidden = !settings.controlsVisible;
@@ -147,6 +173,7 @@
         if ($("modelsDialog").open) renderRoutes();
         updateAspects(settings);
         if(previousMinimum!==settings.minimumPixels){previousMinimum=settings.minimumPixels;coverageRevision++;queueView(0);}
+        if(scenePlan?.occlusion&&settings.textureMode==="blueprint")queueView(0);
         renderer?.selectionStyle(settings.selectionMode);
         syncSearchFields(settings.searchFields);
         refreshSelectionBox();
@@ -233,7 +260,7 @@
             }
             refreshingModel=true;updateLoadingIndicator();
             const next=refreshWorker=startWorker();
-            const remote={...endpoint,stamp:update.stamp};
+            const remote={...endpoint,stamp:update.stamp,sharedCatalog:update.sharedCatalog===true};
             const file={...activeModelFile,size:update.bytes};
             const message=await new Promise((resolve,reject)=>{
                 next.onmessage=({data})=>{
@@ -241,7 +268,7 @@
                     if(data.type==="error")reject(new Error(data.message));
                 };
                 next.onerror=reject;
-                next.postMessage({type:"open",file,remote,expectedStamp:update.stamp,quiet:true,retainGeometry:true,...viewport,pixels:5});
+                next.postMessage({type:"open",file,remote,excludedUids,expectedStamp:update.stamp,quiet:true,retainGeometry:true,...viewport,pixels:5});
                 refreshReject=reject;
             });
             if(origin!==source||(await poll()).stamp!==update.stamp)return;
@@ -269,6 +296,7 @@
             for(const {reject} of reviewRequests.values())reject(new Error("La revisión de la maqueta cambió."));
             reviewRequests.clear();
             customLoad?.abort();customLoad=null;customReady=false;
+            excludedIds=new Set();
             renderer?.invalidateModel();scenePlan=displayedPlan=null;
             resetSearch();
             if(restored){
@@ -309,11 +337,19 @@
         $("sampleGround").disabled=true;
         preview3d = false;
         projectExtent=null;activeModelFile=file;appearanceHidden=new Set();
-        review.initialize(file ? directory?.remote?.base?.split("/").at(-2) ?? ((file.webkitRelativePath || file.name) + ":" + file.size) : null);
+        const modelKey=file?(directory?.remote?.base?.split("/").at(-2)??((file.webkitRelativePath||file.name)+":"+file.size)):null;
+        exclusionsKey=modelKey?"planta-minima-exclusions:"+modelKey:null;
+        excludedIds=new Set();excludedUids=[];
+        if(exclusionsKey){
+            try{excludedUids=normalizedExclusions(directory?.remote?directory.exclusions?.uids:JSON.parse(localStorage.getItem(exclusionsKey))?.uids);}
+            catch{}
+        }
+        review.initialize(modelKey);
         $("modelMaintenance").hidden=true;
         $("modelMaintenanceStatus").textContent="";
         indexedAttributeGroups=0;attributeSelectionMs=null;customLoad?.abort();customLoad=null;customReady=false;shownAttributes=null;
         aspectNames=new Map();selectedPartBounds=selectedParts=null;activeFilter=null;updateAspects(preferences.current,true);
+        activeClip=null;clipPending=false;transitionCoverage=transitionAppearance=transitionVisibility=transitionLocked=undefined;
         renderer?.setStyles(new Map());renderer?.setClip(null);renderer?.partVisibility(null);
         hiddenIds = new Set(); isolatedIds = null; emphasis = false;
         renderer?.visibility(hiddenIds, isolatedIds);
@@ -344,6 +380,8 @@
         state = file ? "loading" : "empty";
         openingStarted=performance.now();openingRequestedAt=started;
         firstDrawing=firstFrame=sceneFrame=null;openingSummary=null;
+        navIntervals.reset(); drawTimes.reset(); renderer?.resetTimings();
+        $("publishModelStatus").textContent="";
         const entry=source;
         if(entry?.remote){
             localStateApi(entry.remote.base+"opening-summary","GET",8192).then(data=>{
@@ -369,7 +407,7 @@
         if (!file) return;
         worker = startWorker();
         connectWorker(worker);
-        worker.postMessage({ type: "open", file, retainGeometry: !!source, remote: source?.remote,
+        worker.postMessage({ type: "open", file, retainGeometry: !!source, remote: source?.remote,excludedUids,
             ...viewport, pixels: 5 });
     }
 
@@ -444,6 +482,12 @@
             showAttributes(selectedObject, undefined, source ? "Cargando atributos…" : "");
         } else if (message.type === "object-attributes" && message.ticket === selectionTicket) {
             showAttributes(selectedObject, message.values, message.unavailable ? "Atributos de origen no disponibles." : "");
+        } else if (message.type === "selection-assembly" && message.result && assemblySelections.has(message.id)) {
+            selectionAssemblies.set(message.id,message.result);
+            applySelectionPaint();
+            refreshSelectionBox();
+            syncSearchSelection();
+            redraw();
         } else if (message.type === "object-bounds" && message.ticket === selectionTicket) {
             selectedObject = message.object;
             refreshSelectionBox(); redraw();
@@ -485,6 +529,14 @@
         } else if (message.type === "node-file") {
             serveNode(message);
         } else if (message.type.startsWith("scene-") && message.request === request && meshMode) {
+            if(message.occludedParts&&scenePlan){
+                const first=!scenePlan.occludedParts;
+                scenePlan.occludedParts=message.occludedParts;
+                if(first&&camera){
+                    const current=sceneFrustum(camera,angles,viewport,transitionAppearance?.fov??preferences.current.fov,frame);
+                    if(!sameOcclusionPose(scenePlan.frustum,current))queueView(0);
+                }
+            }
             if (message.type === "scene-start") {
                 scenePlan.origin = message.origin;
                 scenePlan.incremental = message.incremental;
@@ -599,8 +651,9 @@
                     throw new Error("Respuesta de apertura no válida.");
                 }
                 const base = `${location.origin}/api/model/${model.id}/`;
-                load({ size: model.bytes, url: base + "octree.bytes" }, { remote: { base, session: directSession,network:model.network===true,stamp:model.stamp } },started);
+                load({ size: model.bytes, url: base + "octree.bytes" }, { routePath:route.path,exclusions:model.exclusions,remote: { base, session: directSession,network:model.network===true,stamp:model.stamp,sharedCatalog:model.sharedCatalog===true } },started);
                 $("modelMaintenance").hidden=false;
+                if(model.purge)showCacheMaintenance(model.purge,source?.remote);
                 $("modelsDialog").close();
                 return;
             }
@@ -668,7 +721,7 @@
                 $("errorBox").hidden=true;
                 enter3d(false,true);
             }else if(state==="empty"||state==="error")showStartupLogo();
-        });
+        }, true);
         renderer.selectionStyle(preferences.current.selectionMode);
         renderer.aspectNames(aspectNames);
         renderer.aspects(disabledAspects);
@@ -756,7 +809,8 @@
     }
 
     function presentScene(message) {
-        if (renderer.publish(message.eligible === 0 && !message.errors)) displayedPlan = scenePlan;
+        if (renderer.publish(!message.errors && (message.eligible === 0 || activeClip && !message.parts)))
+            displayedPlan = scenePlan;
     }
 
     function updateLoadingIndicator(){
@@ -771,9 +825,14 @@
         updateLoadingIndicator();
     }
 
+    function sameOcclusionPose(a,b){
+        return a.origin.every((value,i)=>value===b.origin[i])&&a.forward.every((value,i)=>value===b.forward[i]);
+    }
+
     function queueView(delay = meshMode ? 125 : 32) {
         redraw();
         if (state !== "ready" && !preview3d || !camera) return;
+        if(videoReader&&worker===videoReader){viewAfterVideo=true;return;}
         clearTimeout(viewTimer);
         const now = performance.now();
         if (!queueStarted) queueStarted = now;
@@ -789,16 +848,20 @@
                 clearTimeout(cameraSaveTimer);
                 cameraSaveTimer=setTimeout(saveLastCamera,800);
             }
-            const frustum = sceneFrustum(camera, angles, viewport, preferences.current.fov, frame);
-            const focusDepth = navigationDepth(camera, angles, viewport, preferences.current.fov, navigationAnchor);
+            const fov=transitionAppearance?.fov??preferences.current.fov;
+            const frustum = sceneFrustum(camera, angles, viewport, fov, frame);
+            const focusDepth = navigationDepth(camera, angles, viewport, fov, navigationAnchor);
             const depth = focusDepth > 0 && Number.isFinite(focusDepth) ? focusDepth : distanceFor(camera);
             const relative = depth / overviewDistance;
             const close = closestDetailTarget(frustum);
             const detail = close || relative < .14 ? 2 : relative < .42 ? 1 : 0;
-            const next = { frustum, depth, detail, close, revision:coverageRevision };
+            const occlusion=state==="ready"&&transitionCoverage===undefined&&preferences.current.textureMode!=="blueprint"&&renderer.canDeferOccluded();
+            const next = { frustum, depth, detail, close, occlusion, revision:coverageRevision };
             // Measure from the last covered camera. Losing a close target
             // leaves its fine geometry resident without scheduling a downgrade.
-            if (scenePlan?.revision===next.revision && insideSceneMargin(scenePlan, next) && (!close || scenePlan.close?.id === close.id) &&
+            if (scenePlan?.revision===next.revision && scenePlan.occlusion===occlusion &&
+                (!scenePlan.occludedParts||sameOcclusionPose(scenePlan.frustum,frustum)) &&
+                insideSceneMargin(scenePlan, next) && (!close || scenePlan.close?.id === close.id) &&
                 detail <= scenePlan.detail) return;
             next.preserveDetail = insideSceneMargin(displayedPlan, next, 2);
             next.requestedAt=performance.now();
@@ -807,9 +870,11 @@
             const residency=renderer.residency();
             setMeshPhase(residency?.batches.length ? "updating" : "loading");
             discardSceneMessages();
+            clipPending=false;
             worker.postMessage({ type: "scene", request: ++request, camera: { ...camera, frustum }, pixels: 5,
-                detail, close: close ? { id: close.id, distance: close.distance } : null, clip:review.clip(), workers: state==="ready"&&source?.remote?.network&&navigator.deviceMemory>=4?3:2,
-                progressive:true,residency,aspects:disabledAspects,minimumPixels:preferences.current.minimumPixels });
+                detail, close: close ? { id: close.id, distance: close.distance } : null,
+                clip:transitionCoverage===undefined?activeClip:transitionCoverage, workers: state==="ready"&&source?.remote?.network&&navigator.deviceMemory>=4?3:2,
+                progressive:true,residency,aspects:disabledAspects,minimumPixels:preferences.current.minimumPixels,occlusion });
         }, wait);
     }
 
@@ -840,20 +905,40 @@
         else renderer?.flush();
     }
 
-    function paintViewport(){
+    const navIntervals=createFrameTimings(), drawTimes=createFrameTimings();
+    let lastPaintAt=0, smoothMotionFrames=0, motionAaRetry=0, motionLastPaint=false;
+    function paintViewport(now=performance.now()){
         drawPending=0;
+        const frameInterval=now-lastPaintAt;
+        lastPaintAt=now;
         compass.draw(preferences.current.compass, angles, meshMode && !!camera);
-        const current=preferences.current, range=elevationRange(projectExtent,groundLevel);
+        const current=transitionAppearance?{...preferences.current,...transitionAppearance}:preferences.current;
+        const range=elevationRange(projectExtent,groundLevel);
         showHeightLegend(meshMode&&projectExtent&&current.textureMode==="height"&&!emphasis&&!review.neutral()?range:null);
         if (meshMode) {
             const options=emphasis||review.neutral()?{...current,background:"light",groundColor:"#a7a7a7",groundOpacity:emphasis ? .4 : 1,textureMode:"normal"}:current;
-            const submitted=renderer.draw(camera,angles,viewport,{...options,elevationRange:range},
+            const moving=!!pointer||keyboard.keys.size>0||walking||transitionCoverage!==undefined;
+            if(!moving||frameInterval>70) {
+                smoothMotionFrames=0;
+            } else if(frameInterval>23) {
+                smoothMotionFrames=0;
+                motionAaRetry=now+450;
+            } else if(frameInterval>0&&now>=motionAaRetry) {
+                smoothMotionFrames=Math.min(4,smoothMotionFrames+1);
+            }
+            const canSmoothMotion=options.contours&&smoothMotionFrames===4;
+            const smaa=state==="ready"&&meshPhase==="done"&&(!moving||canSmoothMotion)&&navigator.deviceMemory>=4;
+            const drawStarted=performance.now();
+            if(moving&&motionLastPaint&&frameInterval>0)navIntervals.add(frameInterval);
+            motionLastPaint=moving;
+            const submitted=renderer.draw(camera,angles,viewport,{...options,elevationRange:range,smaa,contactShadows:state==="ready"},
                 groundLevel,navigationDepth(camera,angles,viewport,preferences.current.fov,navigationAnchor),modelReach,review.points(),true);
+            const submittedAt=performance.now();
+            if(submitted!=null)drawTimes.add(submittedAt-drawStarted);
             if(submitted>0){
-                const now=performance.now();
-                firstFrame??={ms:now-openingRequestedAt,beforeIndex:state==="loading"};
+                firstFrame??={ms:submittedAt-openingRequestedAt,beforeIndex:state==="loading"};
                 if(scenePlan===displayedPlan&&scenePlan?.requestedAt!=null&&sceneFrame?.request!==request)
-                    sceneFrame={request,ms:now-scenePlan.requestedAt};
+                    sceneFrame={request,ms:submittedAt-scenePlan.requestedAt};
             }
             review.overlays(projectReviewPoint);
         } else {
@@ -880,7 +965,7 @@
             const w=(b[p+2]-b[p])*scale,h=(b[p+3]-b[p+1])*scale;
             if(Math.max(w,h)<minimum)continue;
             const x=(b[p]-left)*scale,y=(top-b[p+3])*scale;
-            context.strokeStyle=selectedIds.has(id)?"#f93131":palette[drawData.types[i]];
+            context.strokeStyle=paintSelection.has(id)?"#f93131":palette[drawData.types[i]];
             context.strokeRect(x,y,Math.max(1,w),Math.max(1,h));
         }
     }
@@ -998,28 +1083,45 @@
         $("organizeAttributes").disabled=!values.length;
     }
 
+    function applySelectionPaint() {
+        paintSelection = selectedIds;
+        if (selectionAssemblies.size) {
+            paintSelection = new Set(selectedIds);
+            for (const {members} of selectionAssemblies.values()) for (const id of members) paintSelection.add(id);
+        }
+        renderer?.select(paintSelection,selectedParts);
+    }
+
     function clearSelection() {
         if(attributeSelectionPending)stopSearch();
         selectionTicket++;
         worker?.postMessage({ type: "common-cancel" });
         selected = selectedObject = null;
         selectedPartBounds=selectedParts=null;
+        assemblySelections.clear();selectionAssemblies.clear();
+        worker?.postMessage({type:"selection-scope",ids:[]});
         refreshSelectionBox();
         selectedIds = new Set();
-        renderer?.select(selectedIds);
+        applySelectionPaint();
         syncSearchSelection();
         if (emphasis) setEmphasis(false);
         showAttributes(null);
     }
 
-    function setSelection(ids, reopen = true, knownObject = null, commonValues, parts=null, partBounds=null) {
+    function setSelection(ids, reopen = true, knownObject = null, commonValues, parts=null, partBounds=null, assemblyChange={}) {
         if(attributeSelectionPending)stopSearch();
         selectedIds = new Set(ids);
         selectedParts=parts;selectedPartBounds=partBounds;
         selected = selectedIds.size === 1 ? selectedIds.values().next().value : null;
         selectedObject = selected != null && knownObject?.id === selected ? knownObject : null;
+        for (const id of assemblySelections) if (!assemblyChange.extend || !selectedIds.has(id)) {
+            assemblySelections.delete(id);selectionAssemblies.delete(id);
+        }
+        const assembly = assemblyChange.id;
+        if (assembly != null && meshMode && source) assemblySelections.add(assembly);
+        worker.postMessage({type:"selection-scope",ids:[...assemblySelections],read:selectedIds.size>1?assembly:null});
         refreshSelectionBox();
-        renderer?.select(selectedIds,selectedParts);
+        applySelectionPaint();
         syncSearchSelection();
         const size = selectedIds.size, ticket = ++selectionTicket;
         if (!size && emphasis) setEmphasis(false);
@@ -1028,7 +1130,8 @@
             preferences.save({ controlTab: "Attributes" });
         }
         if (!size) worker.postMessage({ type: "common-cancel" });
-        if (size === 1) worker.postMessage({ type: "object", ticket, id: selected, attributes: !!source });
+        if (size === 1) worker.postMessage({ type: "object", ticket, id: selected, attributes: !!source,
+            assembly: assemblySelections.has(selected)&&!selectionAssemblies.has(selected) });
         if (size > 1) {
             const items = Uint32Array.from(selectedIds);
             worker.postMessage({ type: "common", ticket, ids: items, attributes: !!source, values:commonValues }, [items.buffer]);
@@ -1037,25 +1140,77 @@
     }
 
     function selectObject(id, additive = false, knownObject = null, reopen = true) {
-        if (!additive) { setSelection(id == null ? [] : [id], reopen, knownObject); return; }
+        if (!additive) { setSelection(id == null ? [] : [id], reopen, knownObject,undefined,null,null,{id}); return; }
         if (id == null) return;
         const next = new Set(selectedIds);
-        if (!next.delete(id)) next.add(id);
-        setSelection(next,reopen,knownObject);
+        let anchor=id;
+        for (const [candidate,{members}] of selectionAssemblies) if (members.includes(id)) {anchor=candidate;break;}
+        const added=!next.delete(anchor);
+        if (added) next.add(id);
+        setSelection(next,reopen,knownObject,undefined,null,null,{id:added?id:null,extend:true});
     }
 
     function applyVisibility(kind) {
         if (!camera || (kind !== "all" && !selectedIds.size)) return;
         if (kind === "all") { hiddenIds = new Set(); isolatedIds = null; renderer?.partVisibility(null); }
-        if (kind === "only") { isolatedIds = new Set(selectedIds); for (const id of selectedIds) hiddenIds.delete(id); }
-        if (kind === "hide") { for (const id of selectedIds) hiddenIds.add(id); clearSelection(); }
+        if (kind === "only") { isolatedIds = new Set(paintSelection); for (const id of paintSelection) hiddenIds.delete(id); }
+        if (kind === "hide") { for (const id of paintSelection) hiddenIds.add(id); clearSelection(); }
         updateVisibility();
         queueView(0);
     }
 
+    function normalizedExclusions(values) {
+        if(!Array.isArray(values))return [];
+        if(values.length>100000||values.some(uid=>typeof uid!=="string"||!tourUid.test(uid))){
+            throw new Error("Usá hasta 100.000 UID válidos, uno por línea.");
+        }
+        return [...new Set(values.map(uid=>uid.toLowerCase()))];
+    }
+    async function saveExclusions(values) {
+        if(savingExclusions||state!=="ready")return false;
+        const owner=worker, key=exclusionsKey, next=normalizedExclusions(values), data=JSON.stringify({uids:next});
+        savingExclusions=true;
+        try{
+            if(source?.remote)await localStateApi(source.remote.base+"exclusions","PUT",4*1024*1024,data);
+            else localStorage.setItem(key,data);
+            if(key!==exclusionsKey)return false;
+            excludedUids=next;
+            worker.postMessage({type:"exclusions",uids:next});
+            const ids=await reviewIdentity(next,true);
+            if(owner!==worker)return false;
+            excludedIds=new Set(ids.filter(id=>id!=null));
+            stopSearch();resetSearch();
+            if([...paintSelection].some(id=>excludedIds.has(id)))clearSelection();
+            updateVisibility();queueView(0);
+            return true;
+        }finally{savingExclusions=false;}
+    }
+    async function excludeSelected() {
+        if(!selectedIds.size||state!=="ready")return;
+        try{await saveExclusions(excludedUids.concat((await reviewIdentity([...paintSelection],false)).filter(Boolean)));}
+        catch(error){showError(error.message);}
+    }
+    function organizeExclusions() {
+        if(state!=="ready")return;
+        const dialog=$("reviewDialog"), body=$("reviewBody"), status=$("reviewStatus");
+        $("reviewTitle").textContent="Exclusiones de esta maqueta";status.textContent="";
+        const list=document.createElement("textarea"), save=document.createElement("button");
+        list.rows=12;list.value=excludedUids.join("\n");list.setAttribute("aria-label","UID excluidos, uno por línea");
+        save.textContent="Guardar";
+        save.onclick=async()=>{
+            save.disabled=true;
+            try{if(await saveExclusions(list.value.trim().split(/\s+/).filter(Boolean)))dialog.close();}
+            catch(error){status.textContent=error.message;}
+            finally{save.disabled=false;}
+        };
+        body.replaceChildren(list,save);if(!dialog.open)dialog.showModal();
+    }
+
     function setEmphasis(value) {
+        const changed=emphasis!==value;
         emphasis = value;
         renderer?.emphasize(value);
+        if(changed&&scenePlan?.occlusion!==undefined)queueView(0);
         $("toolbar").querySelector('[data-action="highlight"]').setAttribute("aria-pressed", String(value));
     }
 
@@ -1167,9 +1322,25 @@
         queueView(0);
     }
 
+    function showPerspective() {
+        if(!camera)return;
+        stopNavigationModes();
+        camera={...camera,parallel:false};
+        angles={...initialAngles};
+        navigationAnchor=wheelTarget=focused=null;
+        if(!meshMode){enter3d(true);return;}
+        moved=true;
+        queueView(0);
+    }
+
     function stopNavigationModes() {
         if (animation) cancelAnimationFrame(animation);
         animation = 0;
+        if(walkJump&&camera){
+            camera={...camera,z:camera.z-walkJump.height};
+            redraw();
+        }
+        walkJump=null;
         zoomMode = walking = walkReady = false;
         if(groundSampling)setGroundSampling(false);
         releaseWalkMouse();
@@ -1246,11 +1417,11 @@
         const hit = renderer.hit(ray, true);
         if (!Number.isFinite(hit)) return;
         const eye = rayPoint(ray, hit);
-        eye[2] += 1.8;
+        eye[2] += walkEyeHeight;
         angles = { ...angles, pitch: Math.min(.35, Math.max(-.35, angles.pitch)) };
         const axis = cameraAxes(angles).eye, distance = distanceFor(camera);
         camera = withViewTarget({ ...camera, parallel:false }, eye.map((value, i) => value - axis[i] * distance));
-        navigationAnchor = [eye[0], eye[1], eye[2] - 1.8];
+        navigationAnchor = [eye[0], eye[1], eye[2] - walkEyeHeight];
         wheelTarget = focused = null;
         moved = walkReady = true;
         setTargeting(false);
@@ -1296,10 +1467,53 @@
         keyboard.keys.clear();
         keyboard.panDepth=null;
         walkMouse.dx=walkMouse.dy=0;
+        if(walkReady&&walkJump)wakeNavigation();
     }
 
     function wakeNavigation(){
         if(!keyboard.frame)keyboard.frame=requestAnimationFrame(time=>tickNavigation(time,time-16));
+    }
+
+    function movementKeys() {
+        const held=(arrow,alias)=>Number(keyboard.keys.has("arrow"+arrow)||(walkReady&&keyboard.keys.has(alias)));
+        return [held("right","d")-held("left","a"),held("down","s")-held("up","w")];
+    }
+
+    function walkingVelocity(horizontal,vertical) {
+        const speed=walkMetersPerSecond/(Math.hypot(horizontal,vertical)||1);
+        const x=Math.sin(angles.yaw), y=Math.cos(angles.yaw);
+        return [(vertical*x-horizontal*y)*speed,(vertical*y+horizontal*x)*speed];
+    }
+
+    function clearTravel(origin,step) {
+        const distance=Math.hypot(...step);
+        if(distance<1e-6)return step;
+        const direction=step.map(value=>value/distance), horizontal=Math.hypot(direction[0],direction[1]);
+        const side=horizontal>.001?[-direction[1]/horizontal,direction[0]/horizontal,0]:[1,0,0];
+        const gap=.18, opaqueOnly=!preferences.current.transparency;
+        let allowed=distance;
+        for(const offset of [0,-gap,gap]){
+            const start=origin.map((value,axis)=>value+side[axis]*offset);
+            const hit=renderer.hit({origin:start,direction},opaqueOnly,undefined,allowed+gap);
+            if(Number.isFinite(hit))allowed=Math.max(0,hit-gap);
+            if(!allowed)break;
+        }
+        return allowed<distance?step.map(value=>value*allowed/distance):step;
+    }
+    function collisionCamera(before,next,previousDirection=angles,direction=angles) {
+        if(!preferences.current.avoidCollisions||!renderer?.currentModel())return next;
+        const fov=preferences.current.fov, x=viewport.width/2, y=viewport.height/2;
+        const from=viewRay(before,previousDirection,fov,viewport,x,y).origin;
+        const to=viewRay(next,direction,fov,viewport,x,y).origin;
+        const step=to.map((value,axis)=>value-from[axis]), travel=clearTravel(from,step);
+        return travel===step?next:withViewTarget(next,viewTarget(next).map((value,axis)=>value+travel[axis]-step[axis]));
+    }
+
+    function startJump(){
+        if(walkJump)return;
+        const velocity=keyboard.control&&!keyboard.shift?[0,0]:walkingVelocity(...movementKeys());
+        walkJump={elapsed:0,height:0,velocity};
+        wakeNavigation();
     }
 
     function tickNavigation(time,last){
@@ -1314,16 +1528,13 @@
             focused=wheelTarget=null;
             moved=true;
         }
-        const held=(arrow,alias)=>Number(keyboard.keys.has("arrow"+arrow)||(walkReady&&keyboard.keys.has(alias)));
-        const horizontal=held("right","d")-held("left","a"), vertical=held("down","s")-held("up","w");
+        const [horizontal,vertical]=movementKeys();
         const dt=Math.max(0,Math.min(.05,(time-last)/1000));
-        if(dt&&(horizontal||vertical)){
-            const mode=keyboard.shift?"pan":keyboard.control?"look":"travel";
+        const mode=keyboard.shift?"pan":keyboard.control?"look":"travel";
+        const walkingStep=walkReady&&dt&&(walkJump||mode!=="look"&&(horizontal||vertical));
+        if(dt&&(horizontal||vertical)&&(!walkReady||mode==="look")){
             const gain=preferences.current.navigation;
-            if(walkReady&&mode!=="look"){
-                const distance=dt*walkMetersPerSecond/Math.hypot(horizontal,vertical);
-                moveWalking(horizontal*distance,-vertical*distance,55);
-            }else if(meshMode){
+            if(meshMode){
                 if(mode==="pan"&&keyboard.panDepth===null){
                     const point=keyboard.point;
                     const ray=point?pointerRay(...point):rayAt(viewport.width/2,viewport.height/2);
@@ -1336,6 +1547,7 @@
                     mode==="look"?gain.look:gain.pan,keyboard.panDepth));
                 wheelTarget=focused=null;
                 if(mode!=="look"){
+                    camera=collisionCamera(before,camera);
                     if(navigationAnchor){
                         const delta=[camera.x-before.x,camera.y-before.y,camera.z-before.z];
                         navigationAnchor=navigationAnchor.map((value,i)=>value+delta[i]);
@@ -1349,8 +1561,18 @@
                 camera={...camera,x:camera.x+horizontal*step,y:camera.y-vertical*step};
                 queueView();
             }
-        }else if(turned)queueView();
-        if(keyboard.keys.size)keyboard.frame=requestAnimationFrame(now=>tickNavigation(now,time));
+        }else if(turned&&!walkingStep)queueView();
+        if(walkingStep){
+            const jump=walkJump, [vx,vy]=jump?.velocity??walkingVelocity(horizontal,vertical);
+            const previousHeight=jump?.height??0;
+            if(jump){
+                jump.elapsed+=dt;
+                jump.height=Math.max(0,jump.elapsed*(jumpSpeed-gravity*jump.elapsed/2));
+                if(!jump.height)walkJump=null;
+            }
+            moveWalking(vx*dt,vy*dt,previousHeight,jump?.height??0);
+        }
+        if(keyboard.keys.size||walkJump)keyboard.frame=requestAnimationFrame(now=>tickNavigation(now,time));
     }
 
     function setRifle(active){
@@ -1375,27 +1597,27 @@
         flashAnimation=flash.animate([{opacity:1},{opacity:0}],65);
     }
 
-    function moveWalking(lateral, forward, lead) {
-        const x = Math.sin(angles.yaw), y = Math.cos(angles.yaw);
+    function moveWalking(dx, dy, previousHeight, height) {
         const old = camera;
         const eye = rayAt(viewport.width / 2, viewport.height / 2).origin;
-        const dx = -forward*x-lateral*y, dy = -forward*y+lateral*x;
-        const floorOrigin = [eye[0]+dx,eye[1]+dy,eye[2]-1.2];
+        if(preferences.current.avoidCollisions&&renderer.currentModel())[dx,dy]=clearTravel(eye,[dx,dy,0]);
+        const floorOrigin = [eye[0]+dx,eye[1]+dy,eye[2]-previousHeight-1.2];
         const floor = renderer.hit({origin:floorOrigin,direction:[0,0,-1]}, true, undefined, 1.8);
-        const z = Number.isFinite(floor) ? floorOrigin[2]-floor+1.8 : eye[2];
-        camera = withViewTarget(camera,[camera.x+dx,camera.y+dy,camera.z+z-eye[2]]);
-        navigationAnchor = [eye[0]+dx,eye[1]+dy,z-1.8];
-        prefetchForward(old,lead);
+        const groundEye = Number.isFinite(floor) ? floorOrigin[2]-floor+walkEyeHeight : eye[2]-previousHeight;
+        const next=withViewTarget(camera,[camera.x+dx,camera.y+dy,camera.z+groundEye+height-eye[2]]);
+        camera=collisionCamera(old,next);
+        navigationAnchor = [eye[0]+dx,eye[1]+dy,groundEye-walkEyeHeight];
+        prefetchForward(old,55);
         queueView();
     }
 
     function prefetchForward(before, lead) {
         const now = performance.now();
-        if (!meshMode || state !== "ready" || now - lastPrefetch < 320 || (camera.x === before.x && camera.y === before.y)) return;
+        if (!meshMode || state !== "ready" || clipPending || now - lastPrefetch < 320 || (camera.x === before.x && camera.y === before.y)) return;
         lastPrefetch = now;
         const predicted = { ...camera, x: camera.x + lead * (camera.x - before.x), y: camera.y + lead * (camera.y - before.y) };
         const frustum = sceneFrustum(predicted, angles, viewport, preferences.current.fov, frame);
-        worker.postMessage({ type: "prefetch", aspects:disabledAspects,minimumPixels:preferences.current.minimumPixels,camera: { ...predicted, frustum } });
+        worker.postMessage({ type: "prefetch", clip:activeClip, aspects:disabledAspects,minimumPixels:preferences.current.minimumPixels,camera: { ...predicted, frustum } });
     }
 
     function endNavigationMode(event, gesture) {
@@ -1444,6 +1666,11 @@
         }
         if(!camera||(walking&&!walkReady)||event.altKey||event.metaKey||
             event.target.closest?.("input,select,textarea,button,a,[contenteditable],dialog"))return;
+        if(walkReady&&(event.code==="Space"||event.key===" ")){
+            event.preventDefault();
+            if(!event.repeat)startJump();
+            return;
+        }
         const key=event.key.toLowerCase();
         if(!arrowKeys.has(key)&&!(walkReady&&walkKeys.has(key)))return;
         event.preventDefault();
@@ -1469,7 +1696,12 @@
         const gain = preferences.current.navigation;
         if (walking) {
             if (!walkReady) return;
-            if (!event.ctrlKey) { moveWalking(0,steps*1.8*gain.zoom,3); return; }
+            if (!event.ctrlKey) {
+                if(walkJump)return;
+                const [vx,vy]=walkingVelocity(0,Math.sign(steps)), step=Math.abs(steps)*.9*gain.zoom/walkMetersPerSecond;
+                moveWalking(vx*step,vy*step,0,0);
+                return;
+            }
             const ray=rayAt(viewport.width/2,viewport.height/2);
             angles={...angles,yaw:normalizeYaw(angles.yaw+steps*gain.orbit*Math.PI/72)};
             const {eye}=cameraAxes(angles);
@@ -1481,12 +1713,14 @@
         if (meshMode) {
             const ray = pointerRay(event.clientX,event.clientY);
             if (event.ctrlKey) {
+                const before=camera, previousDirection=angles;
                 wheelTarget = null;
                 const bounds = worldBounds(selectedObject);
                 const pivot = bounds ? [0,1,2].map(i=>(bounds[i]+bounds[i+3])*.5) : rayPoint(ray, renderer.hit(ray, true));
                 const orbit = beginMouseNavigation(camera, angles, "wheel-orbit", ray, pivot);
                 camera = orbit.camera;
                 angles = { ...orbit.angles, yaw: normalizeYaw(orbit.angles.yaw + steps * gain.orbit * Math.PI / 72) };
+                camera=collisionCamera(before,camera,previousDirection,angles);
                 navigationAnchor = pivot;
             } else {
                 const hit = renderer.trace(ray, !preferences.current.transparency);
@@ -1498,7 +1732,7 @@
                 navigationAnchor = rayPoint(ray, nearest);
                 wheelTarget = hit.id == null ? null : { id: hit.id, point: navigationAnchor };
                 const before = camera;
-                camera = withViewTarget({...camera,span},target);
+                camera = collisionCamera(before,withViewTarget({...camera,span},target));
                 if (steps>0) prefetchForward(before, 2);
             }
         } else {
@@ -1555,7 +1789,8 @@
                 result = moveMouseNavigation(pointer.gesture, dx, dy, viewport, gain);
                 pointer.gesture.angles = result.angles;
             }
-            ({ camera, angles } = result);
+            camera=mode==="look"?result.camera:collisionCamera(camera,result.camera,angles,result.angles);
+            angles=result.angles;
         } else {
             const units = camera.span / viewport.width;
             camera = { ...camera, x: camera.x - units * dx, y: camera.y + units * dy };
@@ -1688,10 +1923,11 @@
         $("routeHint").hidden = $("editRoute").hidden = true;
         renderRoutes();
         $("modelsDialog").showModal();
-    }, close: () => load(), home, focus: () => focusObject(), perspective: () => { if (!meshMode) enter3d(true); },
+    }, close: () => load(), home, focus: () => focusObject(), perspective: showPerspective,
         zoomWindow: armZoom, north: () => orientView("N"), west: () => orientView("O"), top: () => orientView("Superior"),
         walk: walkToggle, highlight: toggleEmphasis, only: () => applyVisibility("only"),
         hide: () => applyVisibility("hide"), showAll: () => applyVisibility("all"),
+        exclude:excludeSelected, exclusions:organizeExclusions,
         filterApply: () => { if (state === "ready") filterDialog.open(); },
         filterClear: () => { stopSearch(); clearSelection(); setFilterActive(false); redraw(); },
         measure:()=>meshMode&&review.measure(), cut:()=>meshMode&&review.clipUI(), paint:()=>meshMode&&review.paint(),
@@ -1798,22 +2034,51 @@
         const order=[0,object.axis,3-object.axis];
         return [...order.map(i=>object.bounds[i]),...order.map(i=>object.bounds[i+3])];
     }
-    function refreshSelectionBox(){review.setSelectionBox(preferences.current.selectionMode==="box"?(selectedPartBounds??worldBounds(selectedObject)):null);}
+    function refreshSelectionBox(){
+        const object=selectionAssemblies.get(selected)??selectedObject;
+        review.setSelectionBox(preferences.current.selectionMode==="box"?(selectedPartBounds??worldBounds(object)):null);
+    }
     function reviewBounds(){
         if(!frame || !projectExtent)return null;
         const local=selectedPartBounds??worldBounds(selectedObject);
         if(local)return local.map((v,i)=>v+(i<3?-1:1));
         return [frame[0],frame[1],Math.max(projectExtent[2],groundLevel-20),frame[2],frame[3],projectExtent[5]];
     }
-    function applyClip(box,request=true){renderer?.setClip(box);if(request){coverageRevision++;queueView(0);}}
+    function applyClip(box,commit=true){
+        const next=box??null;
+        const changed=next!==activeClip&&(!next||!activeClip||next.some((value,i)=>value!==activeClip[i]));
+        if(changed){
+            activeClip=next;
+            renderer?.setClip(next);
+            clipPending=true;
+            coverageRevision++;
+            if(meshMode&&(scenePlan||displayedPlan)){
+                request++;
+                worker?.postMessage({type:"scene-cancel",dropReads:true});
+                discardSceneMessages();
+                renderer.invalidateModel();
+                scenePlan=displayedPlan=null;
+            }
+            redraw();
+        }
+        if(commit&&clipPending)queueView(0);
+    }
     function updateVisibility(){
         coverageRevision++;
-        const hidden=new Set([...hiddenIds,...appearanceHidden]);
-        renderer?.visibility(hidden,isolatedIds);
-        worker?.postMessage({type:"visibility",hidden,isolated:isolatedIds});
+        const visibility=transitionVisibility;
+        const hidden=new Set([...(visibility?.hidden??hiddenIds),...appearanceHidden,...excludedIds]);
+        if(visibility)transitionLocked=new Set([...appearanceHidden,...excludedIds]);
+        else renderer?.visibility(hidden,isolatedIds);
+        worker?.postMessage({type:"visibility",hidden,isolated:visibility?visibility.only:isolatedIds});
+    }
+    function reviewVisibilityTransition(data,mix){
+        if(data!==transitionVisibility){transitionVisibility=data;updateVisibility();}
+        renderer?.visibilityTransition(data,mix,transitionLocked);
     }
     function applyReviewAppearance(styles,hidden,gray=false){
+        const before=renderer?.canDeferOccluded();
         renderer?.setStyles(styles,gray);
+        if(before!==renderer?.canDeferOccluded())queueView(0);
         if(appearanceHidden!==hidden&&(appearanceHidden.size!==hidden.size || [...hidden].some(id=>!appearanceHidden.has(id)))) { appearanceHidden=hidden;updateVisibility();queueView(0); }
     }
     function projectReviewPoint(point, handle=false){
@@ -1827,12 +2092,29 @@
         const partVisibility=partVisibilitySettings?{defaultVisible:partVisibilitySettings.defaultVisible,
             exceptions:[...partVisibilitySettings.exceptions].map(([id,parts])=>[id,[...parts]])}:null;
         return {camera:{...camera},angles:{...angles},appearance:{...preferences.current,routes:undefined,navigation:undefined,searchFields:undefined,controlsVisible:undefined,controlTab:undefined},
-            selection:[...selectedIds],selectionParts:selectedParts?[...selectedParts].map(([id,parts])=>[id,[...parts]]):[],filter:activeFilter,hidden:[...hiddenIds],isolated:isolatedIds?[...isolatedIds]:null,partVisibility,emphasis,filterActive,groundLevel,modelReach,elevationRange:elevationRange(projectExtent,groundLevel)};
+            selection:[...paintSelection],selectionParts:selectedParts?[...selectedParts].map(([id,parts])=>[id,[...parts]]):[],filter:activeFilter,hidden:[...hiddenIds],isolated:isolatedIds?[...isolatedIds]:null,partVisibility,emphasis,filterActive,groundLevel,modelReach,elevationRange:elevationRange(projectExtent,groundLevel)};
     }
     function reviewPreview(view,final=false){
+        if(Object.hasOwn(view,"transitionCoverage")){
+            if(!equalReviewClip(transitionCoverage,view.transitionCoverage))coverageRevision++;
+            transitionCoverage=view.transitionCoverage;transitionAppearance={fov:view.appearance.fov,ambient:view.appearance.ambient};
+            renderer?.setClip(view.clip??null);
+        }else endPreview(false);
         camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true);angles={...view.angles};moved=true;
         navigationAnchor=wheelTarget=focused=null;
         queueView(final?0:125);
+    }
+    function endPreview(queue=true){
+        if(transitionCoverage===undefined&&!transitionVisibility)return;
+        transitionCoverage=transitionAppearance=undefined;
+        coverageRevision++;
+        renderer?.setClip(activeClip);
+        if(transitionVisibility){
+            transitionVisibility=transitionLocked=undefined;
+            renderer?.visibilityTransition(null);
+            updateVisibility();
+        }
+        if(queue)queueView(0);
     }
     function restoreReviewState(view){
         hiddenIds=new Set(view.hidden);isolatedIds=view.isolated?new Set(view.isolated):null;
@@ -1844,10 +2126,29 @@
         reviewPreview(view,true);
     }
     async function exportReviewVideo(views,options,signal,progress){
-        const file=activeModelFile, original=source;
-        const catalogSnapshot=navigator.deviceMemory>=8?await requestReview("review-export-index",{}).catch(()=>null):null;
+        const file=activeModelFile, original=source, reader=worker;
         signal.throwIfAborted();
-        return recordReviewVideo({views,options,signal,progress,file,source:original,workerSource,catalogSnapshot});
+        if(!reader||state!=="ready"||!meshMode)return recordReviewVideo({views,options,signal,progress,file,source:original,workerSource,excludedUids});
+        videoReader=reader;
+        viewAfterVideo=!!viewTimer||sceneLoading;
+        clearTimeout(viewTimer);viewTimer=null;queueStarted=0;
+        if(sceneLoading||prefetchLoading){
+            request++;
+            reader.postMessage({type:"scene-cancel"});
+            discardSceneMessages();
+            setMeshPhase("done");
+        }
+        const {port1,port2}=new MessageChannel();
+        try{
+            reader.postMessage({type:"video-session"},[port2]);
+            return await recordReviewVideo({views,options,signal,progress,file,source:original,reader:port1});
+        }finally{
+            port1.close();
+            reader.postMessage({type:"video-close"});
+            videoReader=null;
+            if(viewAfterVideo&&reader===worker&&original===source){scenePlan=null;queueView(0);}
+            viewAfterVideo=false;
+        }
     }
 
     function setFilterActive(value) {
@@ -1888,27 +2189,103 @@
         return !!source;
     }
 
-    $("organizeAttributes").onclick=()=>{
+    function organizeAttributes(attributeName){
         if(!shownAttributes?.object)return;
         const body=$("reviewBody"), dialog=$("reviewDialog");
         $("reviewTitle").textContent="Organizar atributos";$("reviewStatus").textContent="";
-        const groups=attributeLayout.groups, source=shownAttributes;
-        const names=[...new Set(source.values.map(([name])=>name))].sort(new Intl.Collator("es").compare);
-        const edits=new Map(), list=document.createElement("div"); list.className="quantity-columns";
+        const groups=new Map(attributeLayout.groups), source=shownAttributes, groupEdits=new Map();
+        const names=attributeName?[attributeName]:[...new Set(source.values.map(([name])=>name))].sort(new Intl.Collator("es").compare);
+        const edits=new Map(), selectors=[], list=document.createElement("div"); list.className="quantity-columns";
         for(const name of names){
             const key=name.toLowerCase(), row=document.createElement("label"), select=document.createElement("select");
             select.append(...[...groups].map(([id,label])=>new Option(label,id)));
             const fallback=["name","description","tag"].includes(key)&&groups.has(0)?0:4;
             select.value=preferences.current.attributeCategories[key]??attributeLayout.categories.get(key)??fallback;
             select.onchange=()=>edits.set(key,+select.value);
+            selectors.push(select);
             row.append(name,select);list.append(row);
         }
+        const groupControls=document.createElement("div"), categories=document.createElement("select"),
+            title=document.createElement("input"), add=document.createElement("button"), rename=document.createElement("button");
+        groupControls.className="review-actions";
+        categories.setAttribute("aria-label","Categoría a renombrar");
+        categories.append(...[...groups].filter(([id])=>id!==4).map(([id,name])=>new Option(name,id)));
+        title.type="text";title.placeholder="Nombre de categoría";title.maxLength=100;
+        add.textContent="Crear categoría";rename.textContent="Renombrar categoría";
+        function changeGroup(existing){
+            const name=title.value.trim(), status=$("reviewStatus");
+            const id=existing?Number(categories.value):Math.max(4,...groups.keys())+1;
+            if(!name||/[\x00-\x1f]/.test(name)||[...groups].some(([other,label])=>other!==id&&label.toLowerCase()===name.toLowerCase())){
+                status.textContent="Ingresá un nombre de categoría único.";return;
+            }
+            if(existing?!groups.has(id)||id===4:groups.size>=64||id>=1000000){status.textContent="Categoría no disponible.";return;}
+            groups.set(id,name);groupEdits.set(id,name);
+            for(const select of [categories,...selectors]){
+                const option=[...select.options].find(option=>Number(option.value)===id);
+                if(option)option.textContent=name;
+                else select.add(new Option(name,id));
+            }
+            categories.value=id;
+            if(!existing&&selectors.length===1){selectors[0].value=id;selectors[0].onchange();}
+            title.value="";status.textContent="";
+        }
+        add.onclick=()=>changeGroup(false);rename.onclick=()=>changeGroup(true);
+        groupControls.append(categories,title,add,rename);
         const save=document.createElement("button");save.textContent="Guardar";save.onclick=()=>{
-            preferences.save({attributeCategories:{...preferences.current.attributeCategories,...Object.fromEntries(edits)}});
+            preferences.save({attributeCategories:{...preferences.current.attributeCategories,...Object.fromEntries(edits)},
+                attributeGroups:{...preferences.current.attributeGroups,...Object.fromEntries(groupEdits)}});
             if(shownAttributes)showAttributes(shownAttributes.object,shownAttributes.values,shownAttributes.status);
             dialog.close();
         };
-        body.replaceChildren(list,save);if(!dialog.open)dialog.showModal();
+        body.replaceChildren(list,groupControls,save);if(!dialog.open)dialog.showModal();
+    }
+    $("organizeAttributes").onclick=()=>organizeAttributes();
+    $("migrateNative").onclick=()=>{
+        const dialog=$("reviewDialog"), body=$("reviewBody"), status=$("reviewStatus"), owner=worker;
+        $("reviewTitle").textContent="Importar datos del visor original";
+        status.textContent="";
+        const label=document.createElement("label"), picker=document.createElement("input"), apply=document.createElement("button");
+        label.textContent="Elegí los archivos del visor original. Para un .pmtours incluí también sus vistas .pmview.";
+        picker.type="file";picker.multiple=true;picker.accept=".txt,.pmview,.pmnotes,.pmtours,.xml,.xlsx";
+        apply.textContent="Importar";apply.disabled=true;
+        let plan, ticket=0;
+        picker.onchange=async()=>{
+            const revision=++ticket;apply.disabled=true;plan=null;status.textContent="Leyendo archivos…";
+            try{
+                const parsed=await prepareNativeMigration([...picker.files],state==="ready",source?.routePath,!!source?.remote&&!!crypto.subtle);
+                if(revision!==ticket||!body.contains(picker))return;
+                plan=parsed;apply.disabled=false;
+                status.textContent=[parsed.routes.length+" rutas",parsed.views.length+" vistas",parsed.tours.length+" recorridos",
+                    parsed.notes.length+" etiquetas",parsed.exclusions.length+" exclusiones",...(parsed.settings?["categorías y campos de búsqueda"]:[])].join(" · ");
+            }catch(error){if(revision===ticket)status.textContent=error.message;}
+        };
+        apply.onclick=async()=>{
+            if(!plan||owner!==worker)return;
+            apply.disabled=true;
+            try{
+                const hasReview=plan.views.length||plan.tours.length||plan.notes.length;
+                if(hasReview)review.importNative(plan,false);
+                const routes=new Map(preferences.current.routes.map(route=>[route.path.replace(/[/\\]+$/,"").toLowerCase(),route]));
+                for(const route of plan.routes){
+                    const key=route.path.replace(/[/\\]+$/,"").toLowerCase();
+                    if(!routes.has(key))routes.set(key,route);
+                }
+                if(routes.size>1000)throw new Error("La lista combinada supera las 1.000 rutas.");
+                let copied=0;
+                for(const [id,file] of plan.blobs){
+                    if(owner!==worker)return;
+                    status.textContent="Guardando vista "+(++copied)+" de "+plan.blobs.size+"…";
+                    await nativeView(id,file);
+                }
+                if(plan.exclusions.length)await saveExclusions(excludedUids.concat(plan.exclusions));
+                if(owner!==worker)return;
+                if(hasReview)review.importNative(plan,true);
+                if(plan.settings||plan.routes.length)preferences.save({...plan.settings,routes:[...routes.values()]});
+                if(shownAttributes)showAttributes(shownAttributes.object,shownAttributes.values,shownAttributes.status);
+                status.textContent="Datos importados.";
+            }catch(error){status.textContent=error.message;apply.disabled=false;}
+        };
+        label.append(picker);body.replaceChildren(label,apply);if(!dialog.open)dialog.showModal();
     };
 
     function closeAttributeMenu(restore=false){
@@ -1958,7 +2335,9 @@
             }catch{
                 if(worker===modelWorker&&!attributeSelectionPending)attributeAction("El navegador no pudo copiar el valor.");
             }
-        }else if(canSelectAttribute(attribute)){
+        }else if(action==="category"){
+            organizeAttributes(attribute.name);
+        }else if(action==="select"&&canSelectAttribute(attribute)){
             stopSearch();
             resetSearch();
             attributeSelectionPending=true;
@@ -2042,7 +2421,7 @@
     }
 
     function markSearchResult(button,id){
-        const pressed=String(selectedIds.has(id));
+        const pressed=String(paintSelection.has(id));
         if(button.getAttribute("aria-pressed")!==pressed)button.setAttribute("aria-pressed",pressed);
     }
 
@@ -2133,7 +2512,7 @@
         event.target.value = "";
     });
     $("cancel").addEventListener("click", () => load());
-    for (const name of ["background", "fov", "ground", "groundColor", "transparency", "compass", "selectionMode", "measureUnit", "measurePrecision","textureMode","minimumPixels","openView","contours","selectByPart","lighting","ambient"]) {
+    for (const name of ["background", "fov", "ground", "groundColor", "transparency", "compass", "selectionMode", "measureUnit", "measurePrecision","textureMode","minimumPixels","openView","contours","selectByPart","lighting","ambient","avoidCollisions"]) {
         $(name).addEventListener("change", event => {
             const input = event.target;
             preferences.save({ [name]: input.type === "checkbox" ? input.checked : (name === "fov" || name === "measurePrecision" || name==="minimumPixels" || name==="ambient") ? Number(input.value) : input.value });
@@ -2168,6 +2547,18 @@
     }
     $("checkUpdate").onclick=()=>updateApp(false);
     $("prepareUpdate").onclick=()=>updateApp(true);
+    let cacheMaintenanceTimer=0;
+    function showCacheMaintenance(result,target){
+        const mb=bytes=>new Intl.NumberFormat("es-AR",{maximumFractionDigits:1}).format(bytes/1048576)+" MiB";
+        if(result.completed)worker?.postMessage({type:"clear-derived"});
+        $("modelMaintenanceStatus").textContent=result.scheduled?"Borrado de caché programado para cuando terminen las lecturas.":
+            result.completed?"Borrado de caché completado. "+mb(result.removed)+" liberados.":
+                mb(result.bytes)+" · "+result.files+" archivos de caché.";
+        clearTimeout(cacheMaintenanceTimer);
+        if(result.scheduled)cacheMaintenanceTimer=setTimeout(()=>{
+            if(target===source?.remote)modelCache("GET");
+        },2500);
+    }
     async function modelCache(method){
         const target=source?.remote;
         if(!target)return;
@@ -2177,14 +2568,22 @@
             const result=await response.json();
             if(!response.ok)throw new Error(result.error);
             if(target!==source?.remote)return;
-            if(method==="DELETE"&&!result.busy)worker?.postMessage({type:"clear-derived"});
-            const mb=bytes=>new Intl.NumberFormat("es-AR",{maximumFractionDigits:1}).format(bytes/1048576)+" MiB";
-            status.textContent=method==="DELETE"&&result.busy?"Hay lecturas activas. Volvé a intentar cuando termine la carga.":
-                method==="DELETE"?mb(result.removed)+" liberados.":mb(result.bytes)+" · "+result.files+" archivos de caché.";
+            showCacheMaintenance(result,target);
         }catch(error){if(target===source?.remote)status.textContent=error.message;}
     }
     $("cacheStatus").onclick=()=>modelCache("GET");
     $("clearModelCache").onclick=()=>modelCache("DELETE");
+    $("publishModelIndex").onclick=async event=>{
+        const button=event.currentTarget, status=$("publishModelStatus");
+        button.disabled=true;
+        status.textContent="Preparando índice de la maqueta…";
+        try {
+            const {bytes}=await requestReview("review-publish-index",{});
+            const amount=new Intl.NumberFormat("es-AR",{maximumFractionDigits:1}).format(bytes/1048576);
+            status.textContent="Índice publicado · "+amount+" MiB.";
+        } catch(error){status.textContent=error.message;}
+        finally{button.disabled=false;}
+    };
     labelIcon($("sampleGround"),"pipette","Tomar color de una superficie");
     $("sampleGround").onclick=()=>{
         if(!meshMode||!preferences.current.ground)return;
@@ -2205,7 +2604,8 @@
     $("saveDiagnostics").onclick=()=>{
         const {scene,index,firstDrawing,firstFrame,sceneFrame,viewport,coverage,attributeSelectionMs,indexedAttributeGroups}=window.plantaMinimaStatus;
         const report={version:$("startupTitle").textContent.trim(),source:source?.remote?.network?"red":"local",
-            firstDrawing,firstFrame,sceneFrame,index,scene,viewport,coverage,attributeSelectionMs,indexedAttributeGroups};
+            firstDrawing,firstFrame,sceneFrame,index,scene,viewport,coverage,attributeSelectionMs,indexedAttributeGroups,
+            navigation:{interval:navIntervals.summary(),drawCpu:drawTimes.summary(),...renderer?.timings()}};
         const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
         const link=document.createElement("a");link.href=url;link.download="PlantaMinima-diagnostico.json";link.click();
         setTimeout(()=>URL.revokeObjectURL(url),1000);

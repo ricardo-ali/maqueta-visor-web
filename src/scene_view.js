@@ -153,7 +153,7 @@ function sceneFrustum(camera, angles, viewport, fov, frame) {
     const distance = cameraDistance(camera, fov, width, height);
     const origin = viewTarget(camera).map((v, i) => v + eye[i] * distance);
     const diameter = frame ? Math.hypot(frame[2] - frame[0], frame[3] - frame[1]) : 0;
-    return { origin, right, up, forward: eye.map(value => -value), far: Math.max(1, distance * 9, diameter * 3),
+    return { origin, right, up, forward: eye.map(value => -value), distance, far: Math.max(1, distance * 9, diameter * 3),
         horizontal: tangent * width / height, vertical: tangent, focal: height / (2 * tangent),
         parallel:camera.parallel?[camera.span/2,camera.span*height/(2*width)]:null };
 }
@@ -225,6 +225,13 @@ function createCloudTexture() {
     return { size, pixels };
 }
 
+const surfaceDepthGLSL = `
+// inverseDepth is measured along the view axis, in inverse model metres.
+float depthTone(float inverseDepth, float startDepth, float incidence) {
+    float fade = max(0., 1. - startDepth * inverseDepth);
+    return 1. - .22 * fade * (1. - .75 * clamp(incidence, 0., 1.));
+}`;
+
 function createEnvironmentRenderer(gl, programFrom, redraw) {
     const program = programFrom(`#version 300 es
 out vec2 screen;
@@ -238,9 +245,10 @@ out vec4 color;
 uniform vec3 forwardAxis,rightAxis,upAxis,solid,groundRgb;
 uniform vec2 viewSpan;
 uniform bool cloudy,ground,parallel;
-uniform float groundDelta,groundOpacity;
+uniform float groundDelta,groundOpacity,groundDepthStart;
 uniform vec4 cloud0,cloud1;
 uniform sampler2D cloudTexture;
+${surfaceDepthGLSL}
 vec4 layer(vec4 p, vec3 d) {
     float t=p.z/d.z;
     vec2 uv=p.xy+d.xy*t/p.w;
@@ -265,33 +273,47 @@ void main() {
         else { rgb=b.rgb+rgb*(1.-b.a); rgb=a.rgb+rgb*(1.-a.a); }
     }
     float groundHeight=groundDelta-(parallel?offset.z:0.);
-    if(ground && (groundHeight>0.0?d.z>0.0:d.z<0.0)) rgb=mix(rgb,groundRgb,groundOpacity);
+    if(ground && (groundHeight>0.0?d.z>0.0:d.z<0.0)) {
+        vec3 shadedGround = groundRgb;
+        if (groundDepthStart > 0.) {
+            float inverseDepth = abs(forwardAxis.z + offset.z) / max(abs(groundHeight), .001);
+            shadedGround *= depthTone(inverseDepth, groundDepthStart, abs(forwardAxis.z));
+        }
+        rgb=mix(rgb,shadedGround,groundOpacity);
+    }
     color=vec4(rgb,1);
 }`);
     const vao = gl.createVertexArray(), texture = gl.createTexture();
     const loc = Object.fromEntries(["forwardAxis", "rightAxis", "upAxis", "solid", "groundRgb", "viewSpan", "cloudy", "ground",
-        "groundDelta", "groundOpacity", "parallel", "cloud0", "cloud1", "cloudTexture"].map(name => [name, gl.getUniformLocation(program, name)]));
+        "groundDelta", "groundOpacity", "groundDepthStart", "parallel", "cloud0", "cloud1", "cloudTexture"].map(name => [name, gl.getUniformLocation(program, name)]));
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    let loader = null, disposed = false;
+    let loader = null, cloudReady, finishClouds, disposed = false;
     function loadClouds() {
-        if (loader) return;
+        if (cloudReady) return cloudReady;
         const source = `const t=(${createCloudTexture.toString()})(); postMessage(t,[t.pixels.buffer]);`;
         const url = URL.createObjectURL(new Blob([source], {type: "text/javascript"}));
         try { loader = new Worker(url); }
         finally { URL.revokeObjectURL(url); }
-        loader.onmessage = ({ data }) => {
-            loader.terminate();
-            if (disposed || gl.isContextLost()) return;
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, data.size, data.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data.pixels);
-            gl.generateMipmap(gl.TEXTURE_2D);
-            redraw();
-        };
+        cloudReady=new Promise(resolve=>{
+            finishClouds=resolve;
+            loader.onmessage = ({ data }) => {
+                loader.terminate();
+                if (!disposed && !gl.isContextLost()) {
+                    gl.bindTexture(gl.TEXTURE_2D, texture);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, data.size, data.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data.pixels);
+                    gl.generateMipmap(gl.TEXTURE_2D);
+                    redraw();
+                }
+                resolve();
+            };
+            loader.onerror=()=>{loader.terminate();resolve();};
+        });
+        return cloudReady;
     }
-    function draw(options, camera, axes, distance, aspect, tangent, groundLevel) {
+    function draw(options, camera, axes, distance, aspect, tangent, groundLevel, depthStart) {
         const cloudy = options.background === "clouds";
         if (cloudy) loadClouds();
         gl.useProgram(program);
@@ -318,6 +340,7 @@ void main() {
         const height = groundLevel - camera.z - axes.eye[2] * distance;
         const unit = 4096, wrap = value => value - Math.floor(value);
         gl.uniform1f(loc.groundDelta,height);
+        gl.uniform1f(loc.groundDepthStart,depthStart);
         gl.uniform1f(loc.groundOpacity,options.groundOpacity??1);
         gl.uniform4f(loc.cloud0, wrap(x / unit), wrap(y / unit), height + 1500, unit);
         gl.uniform4f(loc.cloud1, wrap(x / (unit * 1.7)) + .317, wrap(y / (unit * 1.7)) + .719, height + 2400, unit * 1.7);
@@ -325,7 +348,7 @@ void main() {
         gl.depthMask(true);
         gl.enable(gl.DEPTH_TEST);
     }
-    return { draw, abort() { disposed = true; loader?.terminate(); } };
+    return { draw, loadClouds, abort() { disposed = true; loader?.terminate(); finishClouds?.(); } };
 }
 
 if (typeof module === "object" && module.exports) module.exports = {

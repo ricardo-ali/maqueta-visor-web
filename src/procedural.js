@@ -1,16 +1,16 @@
 function createProceduralReader(model, meshes, rays, expansion = 4) {
     const tau = Math.PI * 2;
     const tolerance = 1e-5;
-    const partFaces = 18_000;
+    const partFaces = 36_000;
     const circleCache = new Map();
     const qualityLimits = [12, 16, 24, 32, 48].map(q => [q, .18 / (1 - Math.cos(Math.PI / q))]);
     const MiB = 1024 * 1024;
-    const baseCache = { entries: new Map(), bytes: 0, limit: 16 * MiB };
-    const detailCache = { entries: new Map(), bytes: 0, limit: Math.max(4, expansion * 3) * MiB };
+    const baseCache = { entries: new Map(), bytes: 0, limit: 32 * MiB };
+    const detailCache = { entries: new Map(), bytes: 0, limit: Math.max(8, expansion * 6) * MiB };
     const { Message, readPoint, readUid } = model;
     const invalid = message => { throw new Error(message); };
     let surfaceDb;
-    const diskBudget=384*1024, diskCount=96;
+    const diskBudget=768*1024, diskCount=192;
 
     function database(){
         if(!globalThis.indexedDB)return Promise.resolve(null);
@@ -519,7 +519,7 @@ function createProceduralReader(model, meshes, rays, expansion = 4) {
         if(saved.length)saveSurfaces(node.diskKey,saved).catch(()=>{});
         const vertices = new Float32Array(vertexCount * 3), normals=new Float32Array(vertexCount*3);
         const colors = new Uint8Array(vertexCount * 4);
-        const indices = new Uint32Array(indexCount);
+        const indices = vertexCount <= 65535 ? new Uint16Array(indexCount) : new Uint32Array(indexCount);
         const partBounds = new Float32Array(entries.length * 6), partEnds = new Uint32Array(entries.length);
         const objectIds = new Uint32Array(entries.length), partIds = new Uint32Array(entries.length), aspects=new Uint32Array(entries.length);
         const colorWords = new Uint32Array(colors.buffer);

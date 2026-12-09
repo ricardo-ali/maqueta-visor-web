@@ -58,8 +58,13 @@ function readTourState(parts) {
     if ([30,45,60,75].includes(settings.fov)) appearance.fov = settings.fov;
     if (typeof settings.groundColor==="string" && /^#[a-f\d]{6}$/i.test(settings.groundColor)) appearance.groundColor=settings.groundColor;
     for(const field of ["ground","transparency","contours","selectByPart"]) if(typeof settings[field]==="boolean") appearance[field]=settings[field];
-    if(lightModes.includes(settings.lighting))appearance.lighting=settings.lighting;
-    if(ambientLevels.includes(settings.ambient))appearance.ambient=settings.ambient;
+    if(settings.lighting==="flat"){
+        appearance.lighting="camera";
+        appearance.ambient=100;
+    }else{
+        if(lightModes.includes(settings.lighting))appearance.lighting=settings.lighting;
+        if(ambientLevels.includes(settings.ambient))appearance.ambient=settings.ambient;
+    }
     if (["cube","needle","ring","arrow"].includes(settings.compass)) appearance.compass=settings.compass;
     if (["box","red","yellow","fuchsia"].includes(settings.selectionMode)) appearance.selectionMode=settings.selectionMode;
     if (Object.hasOwn(measureUnits,settings.measureUnit)) appearance.measureUnit=settings.measureUnit;

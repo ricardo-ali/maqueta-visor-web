@@ -119,6 +119,34 @@ function dateValue(source) {
     const result=Date.UTC(year,month-1,day), date=new Date(result);
     return date.getUTCFullYear()===year&&date.getUTCMonth()===month-1&&date.getUTCDate()===day?result:NaN;
 }
+
+function timelineRules(rows) {
+    const text=value=>String(value??"").trim();
+    const headers=row=>(row??[]).map(value=>text(value).toLowerCase());
+    const names=headers(rows[0]), labels=headers(rows[1]);
+    const start=names.indexOf("start_date"), end=names.indexOf("end_date");
+    let field=names.indexOf("user_text10"), value=names.indexOf("text 2"), firstTask=1;
+
+    // Primavera exports technical field IDs in row one and user field names in row two.
+    if(start>=0&&end>=0&&(field<0||value<0)){
+        if(field<0)field=labels.indexOf("user_text10");
+        if(value<0)value=labels.indexOf("text 2");
+        firstTask=2;
+    }
+    if([start,end,field,value].includes(-1))
+        throw new Error("El cronograma requiere start_date, end_date, user_text10 y Text 2.");
+
+    const rules=[];
+    for(let i=firstTask;i<rows.length;i++){
+        const row=rows[i], column=text(row[field]), match=text(row[value]);
+        if(!column||!match)continue;
+        const from=dateValue(row[start]), to=dateValue(row[end]);
+        if(Number.isFinite(from)&&from<=to)rules.push({field:column,value:match,start:from,end:to});
+    }
+    if(!rules.length)throw new Error("El libro no contiene fechas válidas.");
+    return rules;
+}
+
 function timelineOrder(tasks,previous,date,geometry,eye){
     const changes=[], endpoints=new Map(), directions=new Map();
     const pointKey=point=>point.map(value=>Math.round(value/.04)).join("/");
@@ -194,7 +222,7 @@ function createReviewTools(host) {
     const patterns = stylePatterns;
     const norm = v => String(v??"").trim().toLowerCase();
     const plain = v => norm(v).normalize("NFD").replace(/[\u0300-\u036f]/g,"");
-    let neutralCustom=false, tourWindows=null, dragFace, profile=null, persistQueue=Promise.resolve(), profileRevision=0;
+    let neutralCustom=false, tourWindows=null, tourLines=null, clipEditing=false, dragFace, profile=null, persistQueue=Promise.resolve(), profileRevision=0;
     let key, data, mode, measureStart, clip=null, measures=[], paints=new Map(), styling=new Map(), temporal=new Map(),
         timelineHide=new Set(), selectionBox, lineCache, transition=0, timelineTimer=0, recording, busy=false, playSerial=0, customRequest;
 
@@ -203,7 +231,7 @@ function createReviewTools(host) {
         if (recording) recording.abort();
         customRequest?.abort();
         if (dialog.open) dialog.close();
-        key=modelKey; dragFace=null;profile=host.profile?.(key);const revision=++profileRevision; mode=measureStart=selectionBox=null; clip=null; measures=[]; paints=new Map(); styling=new Map(); temporal=new Map(); timelineHide=new Set();
+        key=modelKey; clipEditing=false;dragFace=null;profile=host.profile?.(key);const revision=++profileRevision; mode=measureStart=selectionBox=null; clip=null; measures=[]; paints=new Map(); styling=new Map(); temporal=new Map(); timelineHide=new Set();
         neutralCustom=false;
         data={labels:[],views:[],tours:[],activeTour:null,format:{size:13,color:"#273444",background:"#fff8de",leader:true,length:.6}};
         if (key) try {
@@ -226,11 +254,21 @@ function createReviewTools(host) {
     function changed() { lineCache=null; host.redraw(); }
     function styles() { host.appearance(new Map([...styling,...paints,...temporal]),timelineHide,neutralCustom); changed(); }
     const message=text=>{note.textContent=text;};
+    const clipEditorTitle="Cubo de recorte";
     function screen(title, modeless=false) {
+        if(title!==clipEditorTitle)finishClipEditing();
         if(title!=="Avance temporal"&&get("reviewTitle").textContent==="Avance temporal") clearTimeline();
         if(title!=="Atributos personalizados"&&get("reviewTitle").textContent==="Atributos personalizados")customRequest?.abort();
         get("reviewTitle").textContent=title; body.replaceChildren(); message("");
         if (!dialog.open) { if(modeless)dialog.show();else dialog.showModal(); }
+    }
+    function finishClipEditing(){
+        if(!clipEditing)return;
+        clipEditing=false;
+        dragFace=null;
+        for(const handle of overlay.querySelectorAll(".cut-face"))handle.remove();
+        host.clip(clip);
+        changed();
     }
     function button(label, action) {
         const node=document.createElement("button"); node.type="button"; node.textContent=label;
@@ -273,9 +311,10 @@ function createReviewTools(host) {
             button("Borrar mediciones",()=>{measures=[];changed();dialog.close();}));
     }
     function cutting() {
-        screen("Cubo de recorte",true);
+        screen(clipEditorTitle,true);
         const extent=host.bounds();
         if(!extent) return;
+        clipEditing=true;
         if(!clip) clip=extent.slice();
         host.clip(clip); changed();
         for (const [i,label] of ["X mínima","Y mínima","Z mínima","X máxima","Y máxima","Z máxima"].entries()) {
@@ -408,7 +447,12 @@ function createReviewTools(host) {
         return {...view,name,hold,transition,selection,selectionParts,hidden,isolated,partVisibility,clip:clip?.slice()??null,selectionBounds:selectionBox?.slice()??null,
             paints:await stableStyles(paints),styling:await stableStyles(styling),neutralCustom, labels:structuredClone(data.labels), labelFormat:{...data.format}, measures:structuredClone(measures)};
     }
+    async function hydrate(view){
+        if(!view.nativeRef)return view;
+        return {...portableNativeFile(await host.nativeView(view.nativeRef)),name:view.name,hold:view.hold,transition:view.transition};
+    }
     async function prepare(view,identity=host.identity) {
+        view=await hydrate(view);
         const resolve=async ids=>(await identity(ids,true)).filter(id=>id!=null);
         const map=async pairs=>{
             const ids=await identity(pairs.map(([uid])=>uid),true);
@@ -467,6 +511,32 @@ function createReviewTools(host) {
         try { persist(); } catch(error) { data.tours.pop();data.activeTour=before;throw error; }
         stop();tours();
     }
+    function importNative(plan,commit) {
+        const unique=(base,key,items)=>{
+            const title=(base?.trim()||"Importado").slice(0,90), names=new Set(items.map(item=>norm(item[key])));
+            let name=title, suffix=2;
+            while(names.has(norm(name))){
+                name=title+" ("+suffix+")";
+                suffix++;
+            }
+            return name;
+        };
+        const next={...data,labels:data.labels.slice(),views:data.views.slice(),tours:data.tours.slice()};
+        for(const view of plan.views)next.views.push({...view,name:unique(view.name,"name",next.views)});
+        for(const tour of plan.tours)next.tours.push({...tour,name:unique(tour.name,"name",next.tours)});
+        const noteKey=({uid,part,point,text})=>JSON.stringify([uid,part,point,text]);
+        const notes=new Set(next.labels.map(noteKey));
+        for(const label of plan.notes){
+            const id=noteKey(label);
+            if(!notes.has(id)){next.labels.push(label);notes.add(id);}
+        }
+        if(plan.format)next.format={...next.format,...plan.format};
+        if(next.views.length>maxTourViews||next.tours.length>128||next.labels.length>500||
+            new TextEncoder().encode(JSON.stringify(next)).length>16*1024*1024){
+            throw new Error("La revisión combinada supera el límite de vistas, recorridos, etiquetas o tamaño.");
+        }
+        if(commit){data=next;stop();persist();changed();}
+    }
     function tours() {
         screen("Administrar recorridos");
         const select=document.createElement("select");select.setAttribute("aria-label","Recorrido");
@@ -475,15 +545,15 @@ function createReviewTools(host) {
         select.value=data.activeTour??"";
         body.append(select,button("Activar recorrido",()=>{
             data.activeTour=select.value||null;persist();stop();views();
-        }),button("Exportar a Excel",()=>{
+        }),button("Exportar a Excel",async()=>{
             const tour=data.tours.find(tour=>tour.name===select.value);
             const list=tour?.views??data.views;
             if(!list.length)throw new Error("Agregá al menos una vista antes de exportar.");
-            exportReviewTour(tour?.name??"Recorrido",list);
+            exportReviewTour(tour?.name??"Recorrido",await Promise.all(list.map(hydrate)));
         }),button("Exportar para Planta Mínima original",async()=>{
             const tour=data.tours.find(item=>item.name===select.value), list=tour?.views??data.views;
             if(!list.length)throw new Error("Agregá al menos una vista antes de exportar.");
-            await exportNativeReviewTour(tour?.name??"Recorrido",list,host.nativeParts,host.aspectNames(),key,host.aspectEntries());
+            await exportNativeReviewTour(tour?.name??"Recorrido",await Promise.all(list.map(hydrate)),host.nativeParts,host.aspectNames(),key,host.aspectEntries());
         }));
         const title=field("Nombre","text","");title.maxLength=100;
         body.append(button("Guardar vistas como recorrido",()=>{
@@ -516,18 +586,25 @@ function createReviewTools(host) {
         const ticket=playSerial;
         Promise.all(current.map(prepare)).then(list=>{
             if(ticket!==playSerial)return;
-            let i=0, colors;
+            let i=0, colors, visibility, lineTransition;
             showPrepared(list[0]);
             let since=performance.now();
             function draw(time){
                 if(ticket!==playSerial)return;
                 const from=list[i], to=list[i+1], elapsed=(time-since)/1000;
                 tourWindows=tourLabelWindows(list,i,elapsed);lineCache=null;
-                if(to&&elapsed>=from.hold+from.transition){i++;colors=undefined;showPrepared(to);since=performance.now();}
+                if(to&&elapsed>=from.hold+from.transition){i++;colors=visibility=lineTransition=undefined;tourLines=null;showPrepared(to);since=performance.now();}
                 else if(to&&elapsed>from.hold){
                     const t=from.transition?Math.min(1,(elapsed-from.hold)/from.transition):1;
-                    host.preview(interpolateReview(from,to,t));
-                    if(colors===undefined)colors=reviewStyleTransition(new Map([...from.styling,...from.paints]),new Map([...to.styling,...to.paints]));
+                    const view=interpolateReview(from,to,t);
+                    if(colors===undefined){
+                        colors=reviewStyleTransition(new Map([...from.styling,...from.paints]),new Map([...to.styling,...to.paints]));
+                        visibility=reviewVisibilityChanges(from,to);
+                        lineTransition=reviewLineTransition(from,to);
+                    }
+                    if(visibility)host.visibilityTransition?.(visibility,view.transitionMix);
+                    tourLines=lineTransition(view.transitionMix);
+                    host.preview(view);
                     if(colors)host.appearance(colors.at(t),colors.hidden,from.neutralCustom);
                 }else host.redraw();
                 if(i<list.length-1 || elapsed<from.hold)transition=requestAnimationFrame(draw);
@@ -540,15 +617,20 @@ function createReviewTools(host) {
     function videoSettings(title, timelineOptions) {
         screen(title);
         const sizes=document.createElement("select");
-        for(const [w,h] of [[320,240],[640,480],[800,600],[1280,720],[1920,1080]])sizes.add(new Option(`${w} × ${h}`,`${w},${h}`));
+        for(const [w,h] of [[320,240],[480,360],[640,480],[800,600],[854,480],[960,540],[1280,720],[1920,1080]])sizes.add(new Option(`${w} × ${h}`,`${w},${h}`));
         sizes.value="800,600";
         const sizeLabel=document.createElement("label");sizeLabel.append("Tamaño de salida",sizes);body.append(sizeLabel);
         const fpsInput=field("Tasa (fotogramas/s)","number",24), width=field("Ancho","number",800), height=field("Alto","number",600);
         sizes.onchange=()=>{[width.value,height.value]=sizes.value.split(",");};
         const format=document.createElement("select"), quality=document.createElement("select");
         format.add(new Option("MP4 · H.264","mp4"));format.add(new Option("WebM · VP9/VP8","webm"));format.value="webm";
+        format.add(new Option("AVI · Sin compresión","avi"));
+        format.onchange=()=>{quality.disabled=format.value==="avi"||format.value==="hevc-slow";};
         mp4Configuration({width:800,height:600,fps:24,quality:"high",hevc:true}).then(config=>{
             if(config)format.add(new Option("MP4 · HEVC","hevc"));
+        }).catch(()=>{});
+        host.hevcSlow?.().then(available=>{
+            if(available)format.add(new Option("MP4 · HEVC CRF 18 · Lento","hevc-slow"));
         }).catch(()=>{});
         for(const [label,key] of [["Muy alta calidad","maximum"],["Alta calidad","high"],["Baja calidad","low"],["Muy baja calidad","fast"]])quality.add(new Option(label,key));
         for(const [text,input] of [["Formato",format],["Calidad / Compresión",quality]]){
@@ -566,6 +648,12 @@ function createReviewTools(host) {
             stamp=field("Incluir etiqueta de Fecha","checkbox",true);
         }
         const compass=field("Incluir brújula","checkbox",true), annotations=field("Incluir etiquetas","checkbox",true);
+        const direct=typeof window.showSaveFilePicker==="function"?field("Guardar directamente en un archivo","checkbox",false):null;
+        const meters=document.createElement("progress"), summary=document.createElement("p");
+        meters.hidden=summary.hidden=true;
+        meters.setAttribute("aria-label","Progreso de generación del video");
+        summary.className="hint";
+        body.append(meters,summary);
         const generate=button("Generar video",async()=>{
             if(busy)return;
             const current=timelineOptions?null:workingViews();
@@ -574,25 +662,48 @@ function createReviewTools(host) {
             const fps=Math.round(Math.max(10,Math.min(60,+fpsInput.value||24))),
                 w=2*Math.round(Math.max(320,Math.min(1920,+width.value||800))/2), h=2*Math.round(Math.max(240,Math.min(1080,+height.value||600))/2);
             recording=new AbortController();lastVideo=null;busy=true;generate.disabled=true;cancel.hidden=false;
-            const started=performance.now();
+            let started=performance.now();
+            let latest, timer;
+            const formatTime=seconds=>seconds<60?`0 min y ${Math.floor(seconds)} seg`:
+                `${Math.floor(seconds/3600)} hs y ${Math.floor(seconds/60)%60} min`;
+            const updateProgress=(finished=false)=>{
+                const elapsed=Math.max(.01,(performance.now()-started)/1000), frame=latest?.frame??0;
+                if(latest){meters.max=latest.total;meters.value=frame;}
+                const rate=new Intl.NumberFormat("es-AR",{maximumFractionDigits:2}).format(frame*60/elapsed);
+                const remaining=frame&&latest?.total?formatTime(elapsed*(latest.total/frame-1)):"Calculando";
+                summary.textContent=`${frame}${latest?` / ${latest.total}`:""} fotogramas · ${formatTime(elapsed)} transcurridos · ${rate} fotogramas/min${finished?"":` · Tiempo restante ${remaining}`}`;
+                if(finished&&latest?.sceneOmissions)summary.textContent+=" · El modelo contiene referencias de geometría que no se pudieron reconstruir.";
+            };
             const progress=info=>{
                 if(typeof info==="string"){message(info);return;}
-                const elapsed=Math.max(.01,(performance.now()-started)/1000);
-                if(info.encodeMs!=null)lastVideo={...info,elapsedMs:elapsed*1000};
-                const when=time=>time<60?`${Math.ceil(time)} s`:`${Math.floor(time/60)} min ${Math.ceil(time%60)} s`;
-                message(`${info.frame}/${info.total} fotogramas · ${when(elapsed)} transcurridos · faltan ${when((info.total/info.frame-1)*elapsed)}`);
+                latest=info;
+                if(info.encodeMs!=null)lastVideo={...info,elapsedMs:performance.now()-started};
             };
             try {
+                const extension=format.value.startsWith("hevc")?"mp4":format.value;
+                const fileName=`PlantaMinima-${timelineOptions?"avance":"recorrido"}.${extension}`;
+                const destination=direct?.checked?await window.showSaveFilePicker({suggestedName:fileName,
+                    types:[{description:"Video",accept:{[extension==="avi"?"video/x-msvideo":`video/${extension}`]:[`.${extension}`]}}]}):null;
+                recording.signal.throwIfAborted();
+                started=performance.now();
+                meters.hidden=summary.hidden=false;meters.removeAttribute("value");
+                message("Preparando video…");updateProgress();
+                timer=setInterval(updateProgress,1000);
                 const view=timelineOptions?await capture("Avance temporal",Math.max(1,Math.min(3600,+duration.value||30)),0):null;
                 const time=timelineOptions?{...timelineOptions,start:start.valueAsNumber,end:end.valueAsNumber,
                     stamp:stamp.checked,future:future.checked,undated:undated.checked?timelineOptions.undatedIds():null,smooth:smooth.checked}:null;
-                const result=await host.video(view?[view]:current.slice(),
-                    {fps,w,h,format:format.value,quality:quality.value,compass:compass.checked,labels:annotations.checked,timeline:time},recording.signal,progress);
-                downloadReview(result,`PlantaMinima-${view?"avance":"recorrido"}.${format.value==="hevc"?"mp4":format.value}`);message("Video generado.");
-            } finally {busy=false;recording=null;generate.disabled=false;cancel.hidden=true;}
+                const result=await host.video(view?[view]:await Promise.all(current.map(hydrate)),
+                    {fps,w,h,format:format.value,quality:quality.value,compass:compass.checked,labels:annotations.checked,timeline:time,destination},recording.signal,progress);
+                if(result)downloadReview(result,fileName);
+                updateProgress(true);generate.hidden=true;accept.hidden=false;message("Video generado.");
+            } catch(error){
+                if(error.name!=="AbortError")throw error;
+                updateProgress(true);message("Exportación cancelada.");
+            } finally {clearInterval(timer);busy=false;recording=null;generate.disabled=false;cancel.hidden=true;}
         });
         const cancel=button("Cancelar",()=>recording?.abort());cancel.hidden=true;
-        body.append(generate,cancel);
+        const accept=button("Aceptar",()=>dialog.close());accept.hidden=true;
+        body.append(generate,cancel,accept);
     }
 
     function video(){videoSettings("Guardar video del recorrido");}
@@ -650,12 +761,7 @@ function createReviewTools(host) {
             if(!file.files.length)return;
             const ticket=++serial;stopTimeline();
             try {
-                const rows=await workbookRows(file.files[0]), names=rows.shift()?.map(plain)??[];
-                const [a,b,c,d]=["start_date","end_date","user_text10","text 2"].map(name=>names.indexOf(name));
-                if([a,b,c,d].includes(-1))throw new Error("El cronograma requiere start_date, end_date, user_text10 y Text 2.");
-                const rules=rows.map(row=>({field:row[c],value:row[d],start:dateValue(row[a]),end:dateValue(row[b])}))
-                    .filter(row=>row.field&&row.value!=null&&Number.isFinite(row.start)&&row.start<=row.end);
-                if(!rules.length)throw new Error("El libro no contiene fechas válidas.");
+                const rules=timelineRules(await workbookRows(file.files[0]));
                 const result=await host.query({rules},message), tasks=new Map();
                 if(ticket!==serial||!dialog.open||!body.contains(file))return;
                 for(const [id,rule] of result.matches) {
@@ -663,7 +769,7 @@ function createReviewTools(host) {
                     tasks.set(id,before?{start:Math.min(before.start,task.start),end:Math.max(before.end,task.end)}:task);
                 }
                 if(!tasks.size)throw new Error("Ninguna fila coincide con los atributos de la maqueta.");
-                const geometry=await host.timelineGeometry([...tasks.keys()].slice(0,65536));
+                const geometry=await host.timelineGeometry([...tasks.keys()].slice(0,timelineGeometryLimit));
                 if(ticket!==serial||!dialog.open||!body.contains(file))return;
                 let start=Infinity,end=-Infinity;
                 for(const rule of rules){start=Math.min(start,rule.start);end=Math.max(end,rule.end);}
@@ -744,17 +850,18 @@ function createReviewTools(host) {
     }
     function points() {
         if(lineCache)return lineCache;
-        lineCache=measures.flatMap(({a,b})=>measurementSegments(a,b));
-        if(clip)lineCache.push(...boxSegments(clip,[81,164,235]));
-        if(selectionBox)lineCache.push(...boxSegments(selectionBox,[240,33,40],4));
+        lineCache=tourLines?.slice()??measures.flatMap(({a,b})=>measurementSegments(a,b));
+        if(clip&&clipEditing&&dialog.open)lineCache.push(...boxSegments(clip,[81,164,235]));
+        if(selectionBox&&!tourLines)lineCache.push(...boxSegments(selectionBox,[240,33,40],4));
         if(!tourWindows)for(const label of data.labels)if(label.visible&&(label.leader??data.format.leader))lineCache.push({a:label.point,b:label.point.map((value,i)=>value+(i===2?data.format.length:0)),color:[238,184,95]});
         return lineCache;
     }
     function overlays(project) {
-        if(!clip&&!measures.length&&!data.labels.length&&!measureStart&&!overlay.hasChildNodes())return;
+        const editingClip=clip&&clipEditing&&dialog.open;
+        if(!editingClip&&!measures.length&&!data.labels.length&&!measureStart&&!overlay.hasChildNodes())return;
         if(dragFace)return;
         overlay.replaceChildren();
-        if(clip)for(let side=0;side<6;side++){
+        if(editingClip)for(let side=0;side<6;side++){
             const axis=side%3, center=[0,1,2].map(i=>(clip[i]+clip[i+3])*.5);
             center[axis]=clip[side];
             const pos=project(center,true);
@@ -775,7 +882,8 @@ function createReviewTools(host) {
                     const value=baseline+delta;clip=clip.slice();clip[side]=side<3?Math.min(value,clip[axis+3]):Math.max(value,clip[axis]);
                     host.clip(clip,false);lineCache=null;host.redraw();
                 };
-                element.onpointerup=element.onpointercancel=()=>{
+                element.onpointerup=element.onpointercancel=element.onlostpointercapture=()=>{
+                    if(dragFace?.element!==element)return;
                     dragFace=null;host.clip(clip);changed();
                 };
             };
@@ -810,16 +918,24 @@ function createReviewTools(host) {
         }else for(const item of data.labels)if(item.visible&&project(item.point))put(item.point.map((v,i)=>v+((item.leader??data.format.leader)&&i===2?data.format.length:0)),item.text);
         if(measureStart)put(measureStart,"Primer punto");
     }
-    function stop(){const playing=!!tourWindows;tourWindows=null;lineCache=null;playSerial++;if(transition)cancelAnimationFrame(transition);transition=0;recording?.abort();if(playing)host.redraw();}
+    function stop(){
+        const playing=!!tourWindows;
+        tourWindows=tourLines=null;lineCache=null;playSerial++;
+        if(transition)cancelAnimationFrame(transition);
+        transition=0;recording?.abort();
+        if(playing){host.endPreview?.();host.redraw();}
+    }
     labelIcon(get("reviewClose"),"x","Cerrar");get("reviewClose").onclick=()=>dialog.close();
     function clearTimeline(){
         clearInterval(timelineTimer);timelineTimer=0;cancelAnimationFrame(timelineFrame);timelineFrame=0;timelineOptions=null;temporalDate=null;host.cancelQuery();temporal=new Map();timelineHide=new Set();styles();
     }
     dialog.addEventListener("close",()=>{
-        if(!dialog.open && get("reviewTitle").textContent==="Avance temporal")clearTimeline();
+        if(dialog.open)return;
+        finishClipEditing();
+        if(get("reviewTitle").textContent==="Avance temporal")clearTimeline();
     });
     initialize(null);
-    return {initialize,capture,prepare,adopt,mode:()=>mode,consume,points,overlays,clip:()=>clip,
+    return {initialize,capture,prepare,adopt,importNative,mode:()=>mode,consume,points,overlays,
         setSelectionBox: value=>{selectionBox=value;lineCache=null;}, cancel:()=>{mode=measureStart=null;host.target(false);changed();},
         clipUI:cutting,measure:measurement,paint:painting,labelAdd:()=>arm("label"),labelList:labels,labelStyle,saveView,views,tours,play,video,stop,
         timeline,timelineVideo,quantities,neutral:()=>neutralCustom,format:()=>data.format, status:()=>({clip,measures:measures.length,labels:data.labels.length,views:workingViews().length,tours:data.tours.length,activeTour:data.activeTour,playing:!!transition,
@@ -862,14 +978,55 @@ function reviewStyleTransition(from,to){
     }};
 }
 
-function interpolateReview(a,b,t) {
-    const x=t*t*t*(10+t*(-15+t*6)), yawDelta=normalizeYaw(b.angles.yaw-a.angles.yaw);
+function reviewClipEnvelope(a,b){
+    if(!a||!b)return null;
+    return a.map((value,i)=>i<3?Math.min(value,b[i]):Math.max(value,b[i]));
+}
+function equalReviewClip(a,b){
+    return a===b||!!(a&&b&&a.every((value,i)=>value===b[i]));
+}
+function savedReviewLines(view){
+    const lines=(view.measures??[]).flatMap(({a,b})=>measurementSegments(a,b));
+    if(view.selectionBounds&&(!view.appearance?.selectionMode||view.appearance.selectionMode==="box")){
+        lines.push(...boxSegments(view.selectionBounds,[240,33,40],4));
+    }
+    return lines;
+}
+function reviewLineTransition(from,to){
+    const a=from.lines??savedReviewLines(from), b=to.lines??savedReviewLines(to);
+    const common=[],outgoing=[],key=line=>JSON.stringify([line.a,line.b,line.color,line.width]);
+    const incoming=new Map(b.map(line=>[key(line),line]));
+    for(const line of a)(incoming.delete(key(line))?common:outgoing).push(line);
+    if(!outgoing.length&&!incoming.size)return ()=>common;
+    const next=[...incoming.values()];
+    return mix=>common.concat(outgoing.map(line=>({...line,alpha:1-mix})),next.map(line=>({...line,alpha:mix})));
+}
+function reviewVisibilityChanges(from,to){
+    const state=view=>({
+        hidden:view.hide??new Set(view.hidden??[]),
+        only:view.only??(view.isolated?new Set(view.isolated):null),
+        parts:view.partMask??view.partVisibility??null
+    });
+    const a=state(from), b=state(to);
+    const sameSet=(x,y)=>x===y||!!(x&&y&&x.size===y.size&&[...x].every(id=>y.has(id)));
+    const sameParts=(x,y)=>x===y||!!(x&&y&&x.defaultVisible===y.defaultVisible&&x.exceptions.size===y.exceptions.size&&
+        [...x.exceptions].every(([id,parts])=>sameSet(parts,y.exceptions.get(id))));
+    if(sameSet(a.hidden,b.hidden)&&sameSet(a.only,b.only)&&sameParts(a.parts,b.parts))return null;
+    return {from:a,to:b,hidden:new Set([...a.hidden].filter(id=>b.hidden.has(id))),
+        only:a.only&&b.only?new Set([...a.only,...b.only]):null};
+}
+function interpolateReview(a,b,t,eased=true) {
+    const x=eased?t*t*t*(10+t*(-15+t*6)):t, yawDelta=normalizeYaw(b.angles.yaw-a.angles.yaw);
     const angles={yaw:normalizeYaw(a.angles.yaw+yawDelta*x),pitch:a.angles.pitch+(b.angles.pitch-a.angles.pitch)*x};
     const af=a.appearance?.fov??60,bf=b.appearance?.fov??af;
     const distance=view=>cameraDistance(view.camera,view===a?af:bf,view.camera.width,view.camera.height);
     const eye=view=>{const direction=cameraAxes(view.angles).eye, range=distance(view);return viewTarget(view.camera).map((v,i)=>v+direction[i]*range);};
     const ae=eye(a), be=eye(b), d=Math.exp((1-x)*Math.log(distance(a))+x*Math.log(distance(b))), direction=cameraAxes(angles).eye;
     const at=ae.map((v,i)=>v+(be[i]-v)*x-direction[i]*d);
-    const camera={...withViewTarget(a.camera,at),span:d*2*a.camera.width/a.camera.height*Math.tan(af*Math.PI/360)};
-    return {...a,camera,angles};
+    const fov=af+(bf-af)*x;
+    const camera={...withViewTarget(a.camera,at),span:d*2*a.camera.width/a.camera.height*Math.tan(fov*Math.PI/360)};
+    const aLight=a.appearance?.ambient??60,bLight=b.appearance?.ambient??aLight;
+    const clip=a.clip&&b.clip?a.clip.map((value,i)=>value+(b.clip[i]-value)*x):x<.5?a.clip:b.clip;
+    const transitionCoverage=equalReviewClip(a.clip,b.clip)?a.clip??null:reviewClipEnvelope(a.clip,b.clip);
+    return {...a,camera,angles,clip,transitionCoverage,transitionMix:x,appearance:{...a.appearance,fov,ambient:aLight+(bLight-aLight)*x}};
 }

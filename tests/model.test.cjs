@@ -4,12 +4,15 @@ const { Readable } = require("node:stream");
 const model = require("../src/model.js")();
 const planner = require("../src/planner.js")();
 const rays = require("../src/geometry_rays.js")();
+const loadOcclusion = require("../src/load_occlusion.js")();
+const createSelectionAssemblies = require("../src/selection_assembly.js");
 const meshes = require("../src/meshes.js")(model, planner, rays);
 const procedurals = require("../src/procedural.js")(model, meshes, rays);
 const nav = require("../src/scene_view.js");
 const filter = require("../src/filter.js")();
 const createAttributeReader = require("../src/attributes.js");
 const createSearchPreview=require("../src/worker.js");
+const buildTriangleTree = require("../src/triangle_index.js");
 const catalogCache=require("../src/catalog_cache.js")(model);
 
 function framed(bytes) {
@@ -60,11 +63,21 @@ async function checkProcedural() {
     const { catalog } = await model.readModel(chunks(framed(entry), 13), { retainGeometry: true });
     assert.equal(catalog.proceduralParts, 1);
     assert.deepEqual([...catalog.proceduralBox(0)], [12, 10, 4, 14, 14, 6]);
+    const sample = catalog.sample(1, true);
+    assert.deepEqual(sample.info(0), catalog.info(0));
+    assert.deepEqual(sample.geometryRows, catalog.geometryRows);
+    assert.deepEqual(sample.proceduralBoxes, catalog.proceduralBoxes);
+    assert.deepEqual(sample.geometryAspects, catalog.geometryAspects);
     const projection = planner.buildProjection(catalog, 1);
     const plan = meshes.plan(projection, planner.fitCamera(projection.frame, 360, 300), 0);
     const [group] = plan.groups;
     assert.equal(group.path, "proceduralnodes/7.bytes");
     assert.equal(catalog.aspects.get(17),"Insulation");
+    const [partKey, pipe]=group.parts.entries().next().value;
+    const queued=[...meshes.backgroundGroups({...plan,curveExtra:[{...group,parts:new Map([
+        [partKey,pipe],["second-fitting",{...pipe,partId:2}]
+    ])}]},()=>false)].flat();
+    assert.deepEqual(queued.flatMap(job=>[...job.parts.keys()]),[partKey,"second-fitting"]);
     const planAt=distance=>{
         const size={width:360,height:300},fov=60,angles={yaw:Math.PI,pitch:0};
         const camera={...size,x:13,y:12,z:5,span:2*(distance+2)*size.width/size.height*Math.tan(Math.PI/6)};
@@ -147,9 +160,25 @@ async function checkMesh() {
     assert.equal(batch.parts, 1);
     assert.equal(batch.opaque, 3);
     assert.deepEqual([...batch.colors.subarray(0, 4)], [180, 60, 80, 255]);
+    assert.ok(batch.indices instanceof Uint16Array);
     assert.deepEqual([...batch.indices], [0, 1, 2]);
     assert.equal(batch.vertices[7] - batch.vertices[1], 1);
     assert.equal(batch.vertices[8], batch.vertices[2]);
+    const excludedPart=meshes.pack(node,group,{...plan,clip:[-5,6,8,4,9,12]});
+    assert.equal(excludedPart.parts,0);
+    assert.equal(excludedPart.omitted,0);
+    const crossingPart=meshes.pack(node,group,{...plan,clip:[.2,3,8,2,5,12]});
+    assert.deepEqual(crossingPart.indices,batch.indices);
+    assert.equal(meshes.plan(projection,camera,0,0,undefined,undefined,0,[50,0,0,51,100,100]).groups.length,0);
+
+    const mixed=new model.Catalog(true);
+    mixed.add([0,0,0,5,10,2],[1,0,0,0],2,24,2);
+    mixed.addProcedural(1,0xffffffff,101,12,[0,0,0],[1,10,1],0);
+    mixed.addProcedural(2,0xffffffff,102,12,[4,0,0],[1,10,1],0);
+    const mixedProjection=planner.buildProjection(mixed,2);
+    const mixedCamera=planner.fitCamera(mixedProjection.frame,100,100);
+    const clipped=meshes.plan(mixedProjection,mixedCamera,0,0,undefined,undefined,0,[0,0,2,2,1,8]);
+    assert.deepEqual(clipped.groups.map(({path})=>path),["proceduralnodes/101.bytes"]);
     const malformed = await read(nodeBytes(3));
     assert.throws(() => meshes.pack(malformed, group, plan), /fuera de la malla/);
 }
@@ -236,13 +265,39 @@ function checkNavigation() {
     const indexed={partBounds:boxes,vertices:Float32Array.from(Array.from({length:100},(_,i)=>[i*2,0,0,i*2+1,0,0,i*2,1,0]).flat()),
         indices:Uint32Array.from({length:300},(_,i)=>i),partEnds:Uint32Array.from({length:100},(_,i)=>(i+1)*3),
         objectIds:Uint32Array.from({length:100},(_,i)=>i),opaque:300};
+    const singleBound=Float32Array.of(0,0,0,199,1,0);
+    const onePart={...indexed,partBounds:singleBound,partEnds:Uint32Array.of(300),objectIds:Uint32Array.of(4)};
+    const triangleTree=buildTriangleTree(onePart.vertices,onePart.indices,singleBound);
     for(let i=0;i<100;i+=3){
         const probe={origin:[i*2+.2,.2,5],direction:[0,0,-1]}, fast={}, slow={};
         assert.equal(rays.nearest([{...indexed,resource:{}}],[0,0,0],probe,true,fast),
             rays.nearest([indexed],[0,0,0],probe,true,slow));
         assert.equal(fast.objectId,i);
         assert.equal(fast.objectId,slow.objectId);
+        const linear={snap:true},hierarchy={snap:true};
+        assert.equal(rays.nearest([onePart],[0,0,0],probe,true,linear),5);
+        assert.equal(rays.nearest([onePart],[0,0,0],probe,true,hierarchy,Infinity,null,null,()=>triangleTree),5);
+        assert.deepEqual(hierarchy,linear);
     }
+}
+
+function checkLoadOcclusion(){
+    const lens={origin:[0,0,0],right:[1,0,0],up:[0,0,1],forward:[0,1,0],horizontal:1,vertical:1,distance:10};
+    const wall=(left,right,y)=>[[left,y,-4],[right,y,-4],[right,y,4],[left,y,4]];
+    const interior=[-.2,11,-.2,.2,12,.2];
+    const facade=loadOcclusion.mask({frustum:lens});
+    facade.add(wall(-4,4,8));
+    assert.equal(facade.hides(interior),true);
+    assert.equal(facade.hides([-.2,7.9,-.2,.2,8.1,.2]),false);
+    const doorway=loadOcclusion.mask({frustum:lens});
+    doorway.add(wall(-4,-1,8));doorway.add(wall(1,4,8));
+    assert.equal(doorway.hides(interior),false);
+    const inside=loadOcclusion.mask({frustum:{...lens,origin:[0,9,0]}});
+    inside.add(wall(-4,4,8));inside.add(wall(-4,4,15));
+    assert.equal(inside.hides(interior),false);
+    const ortho=loadOcclusion.mask({frustum:{...lens,parallel:[10,10]}});
+    ortho.add(wall(-4,4,8));
+    assert.equal(ortho.hides(interior),true);
 }
 
 function checkPerspectiveCoverage() {
@@ -261,6 +316,26 @@ function checkPerspectiveCoverage() {
     assert.deepEqual(overview.map(item => item.id).sort(), [0, 1]);
     assert.deepEqual(close.map(item => item.id).sort(), [1]);
     assert.ok(close[0].scale > overview.find(item => item.id === 1).scale);
+
+    const small=new model.Catalog();
+    small.add([-.15,0,-.15,.15,.24,.15],[1,0,0,0],1,60,2);
+    small.add([.8,0,-.15,1.1,.24,.15],[2,0,0,0],1,2,1);
+    const nearProjection=planner.buildProjection(small,1);
+    const narrow=position=>{
+        const frustum=nav.sceneFrustum(position,angles,viewport,60,nearProjection.frame);
+        return planner.visible(nearProjection,{...position,frustum},20,100,null,null,false,rays.curveDetail(frustum.distance)).items;
+    };
+    assert.deepEqual(narrow(camera).map(item=>item.id),[0]);
+    assert.deepEqual(narrow({...camera,y:48}),[]);
+
+    const axes=nav.cameraAxes(angles), eye=[0,0,0];
+    assert.equal(rays.clearNearPlane([{partBounds:[-3,-5,-3,3,-4,3]}],eye,axes,.8,1,1),true);
+    assert.equal(rays.clearNearPlane([{partBounds:[-.3,-.6,-.3,.3,-.5,.3]}],eye,axes,.8,1,1),false);
+    const cutoff=rays.pixelCutoff(eye,[0,-1,0],400,20,0,rays.curveDetail(12));
+    assert.equal(cutoff([-.2,-20,-.2,.2,-19,.2],0,false),false);
+    const fitting=[-.18,-20,-.18,.18,-19.8,.18];
+    assert.equal(cutoff(fitting,0,false),true);
+    assert.equal(cutoff(fitting,0,true),false);
 }
 
 async function checkExactAttribute() {
@@ -310,6 +385,13 @@ async function checkExactAttribute() {
     assert.ok(reader.mayContain(membership,"abc01"));
     assert.ok(!reader.mayContain(membership,"definitely missing"));
     assert.ok(!reader.mayContain("",""));
+    const values=new Set([literal.toLowerCase(),"abc01"]), batchMatches=[];
+    await reader.scan({exact:{name:"tag",values},explain:()=>new Set(["tag"])},
+        new AbortController().signal,rows=>batchMatches.push(...rows));
+    assert.deepEqual(batchMatches.map(row=>row.uid),[uid(1),uid(2),uid(3)]);
+    assert.ok(reader.exactMembership(values)(membership));
+    assert.ok(!reader.exactMembership(new Set(["definitely missing"]))(membership));
+    assert.ok(reader.exactMembership(values)("~*"),"Las representaciones dañadas requieren leer el grupo.");
     const simple=[],byGroup=[];
     let textIndex;
     await reader.scan({fields:new Set(["tag"]),simple:{value:"abc%01",matches:filter.textMatch("abc%01",true)}},
@@ -346,7 +428,48 @@ async function checkExactAttribute() {
     assert.ok(!reader.mayContain(membership,"equipo-no-registrado"));
 }
 
+async function checkSelectionAssemblies() {
+    const catalog = new model.Catalog();
+    const boxes = [
+        [0,0,0,3,3,3],
+        [0,-.01,0,1,1,1],
+        [2,2,2,3,3.01,3],
+        [0,0,0,3,3,3],
+        [0,0,0,3,3,3],
+        [20,20,0,23,23,3]
+    ];
+    for (const [id, bounds] of boxes.entries()) catalog.add(bounds, [id+1,0,0,0], 1, 8, 0);
+    const keys = [
+        ["Equipo-X","Proyecto\\Equipos","sector-a.upvc"],
+        ["Equipo-X","Proyecto\\Equipos\\Equipo-X","sector-a.upvc"],
+        ["Salida","Proyecto/Equipos/Equipo-X/Accesorios","sector-a.upvc"],
+        ["Equipo-X","Proyecto\\Piping","sector-a.upvc"],
+        ["Equipo-X","Proyecto\\Equipos\\Equipo-X","sector-b.upvc"],
+        ["Equipo-X","Proyecto\\Equipos","sector-a.upvc"]
+    ];
+    const rows = keys.map(([name,path,file])=>[["Name",name],["System Path",path],["UPVC FileName",file]]);
+    const values = new Map(rows.map((row,id)=>[catalog.info(id).uid,row]));
+    let lookups=0;
+    const attributes = {async lookupMany(uids, cancelled, visit) {
+        lookups++;
+        for (const uid of uids) if (cancelled() || !visit(uid,values.get(uid))) return;
+    }};
+    for (const id of [0,1,2]) {
+        const finder=createSelectionAssemblies(planner.buildProjection(catalog,1),attributes);
+        const result=await finder.resolve(id,rows[id],()=>false);
+        assert.deepEqual([...result.members].sort(),[0,1,2]);
+        assert.deepEqual(result.bounds,[0,-.01,0,3,3.01,3]);
+        const oldLookups=lookups;
+        assert.equal(await finder.resolve(1,rows[1],()=>false),result);
+        assert.equal(lookups,oldLookups);
+        assert.equal(await finder.resolve(3,rows[3],()=>false),null);
+        assert.equal(await finder.resolve(4,rows[4],()=>false),null);
+        assert.equal(await finder.resolve(5,rows[5],()=>false),null);
+    }
+}
+
 async function run(modelPath) {
+    await checkSelectionAssemblies();
     const needles = Array.from({length:198}, (_, index) => "ptc-ba-"+index.toString().padStart(4,"0"))
         .concat("cañería", "a%b");
     const containsAny = filter.compile({join:"OR", children:needles.map(value=>({field:"Name",op:"Contiene",value,literal:true}))});
@@ -358,6 +481,7 @@ async function run(modelPath) {
     assert.equal(wildcards.test({name:"abc"}), true);
     assert.equal(wildcards.test({name:"ptc-ba-019"}), false);
     checkPerspectiveCoverage();
+    checkLoadOcclusion();
     const ranking=new model.Catalog();
     for(let id=0;id<500;id++)ranking.add([0,0,0,id,1,1],[id+1,0,0,0],1,12,1);
     const preview=createSearchPreview(ranking,1);

@@ -14,7 +14,7 @@ El lanzador usa el puerto `53761` cuando está libre. Si está ocupado, busca ot
 
 ## Preferencias
 
-`configuracion.json` contiene las preferencias iniciales de la distribución. Usá **Agregar Ruta** para guardar tus maquetas en el perfil del visor. También podés copiar la configuración a `configuracion.local.json` y editarla para definir los valores iniciales de tu equipo. El lanzador usa esa copia si existe y Git la ignora. **Opciones** permite elegir el fondo, la perspectiva, el suelo infinito, las transparencias, la brújula 3D y el resaltado. La sensibilidad de la rueda y las unidades y decimales de medición también se guardan. La iluminación admite luz fija, luz desde la cámara y sin sombreado, con luz ambiente de 40 %, 60 %, 80 % o 100 %. El cubo admite clics en caras, aristas y vértices. Aguja, Anillo y Flecha usan la misma orientación que Norte en la barra de Zoom. La perspectiva inicial es de 60° y el cielo nuboso usa dos capas procedurales.
+`configuracion.json` contiene las preferencias iniciales de la distribución. Usá **Agregar Ruta** para guardar tus maquetas en el perfil del visor. También podés copiar la configuración a `configuracion.local.json` y editarla para definir los valores iniciales de tu equipo. El lanzador usa esa copia si existe y Git la ignora. **Opciones** permite elegir el fondo, la perspectiva, el suelo infinito, las transparencias, la brújula 3D y el resaltado. La sensibilidad de la rueda y las unidades y decimales de medición también se guardan. La iluminación admite Luz natural, Luz fija y Desde la cámara, con luz ambiente de 40 %, 60 %, 80 % o 100 %. El cubo admite clics en caras, aristas y vértices. Aguja, Anillo y Flecha usan la misma orientación que Norte en la barra de Zoom. La perspectiva inicial es de 60° y el cielo nuboso usa dos capas procedurales.
 
 Con el lanzador, las preferencias y el estado de revisión se conservan en `%LOCALAPPDATA%\PlantaMinima\Web`, aunque cambie el puerto. Cada ruta de maqueta tiene su propio estado y última cámara. **Al abrir una maqueta** permite elegir **Vista Inicio** o **Última vista**. Al abrir solo el HTML, el navegador conserva sus propias preferencias. **Vincular archivo…** permite elegir un JSON y autorizar su actualización. **Guardar copia…** descarga las preferencias actuales.
 
@@ -35,13 +35,91 @@ Los gestos de cámara en 3D siguen los del visor nativo. Las **flechas** traslad
 
 **Vista Inicio**, dentro de **Zoom**, vuelve al encuadre inicial. **Norte**, **Oeste** y **Superior** conservan el punto de la cámara y cambian su dirección. **Zoom Ventana** acerca la región dibujada. **Caminata** empieza al hacer clic en una superficie. Mové el mouse para mirar y usá WASD o las flechas para desplazarte a 5,6 m/s. El avance y el retroceso siguen el rumbo de la cámara. La cámara mantiene 1,8 m sobre una superficie detectable y conserva su altura al cruzar un hueco. **Esc** libera el mouse. Hacé clic en la maqueta para volver a capturarlo. **Ctrl+F12** muestra u oculta el fusil visual en primer plano. El clic izquierdo anima el destello y el retroceso. La carga presenta las mallas a medida que llegan y conserva nodos decodificados en memoria para reutilizarlos al cambiar de zona.
 
-La selección de mallas agrupa por archivo y reserva parte del presupuesto para superficies grandes. Usa un máximo de 48 archivos, 2.400 partes y 450.000 triángulos de malla por zona. Conserva los colores del índice y usa iluminación por cara para las mallas. La transparencia es aproximada.
+La selección de mallas agrupa por archivo y reserva parte del presupuesto para superficies grandes. Usa un máximo de 96 archivos, 4.800 partes y 900.000 triángulos de malla por zona. Conserva los colores del índice y usa iluminación por cara para las mallas. La transparencia es aproximada.
 
 El lector procedural genera cilindros, reducciones, codos, perfiles de revolución, esferas, segmentos esféricos, extrusiones de contorno simple y líneas de sección triangular. Aplica la pose de cada comando y comprueba los límites de la parte. Usa normales analíticas para cilindros, reducciones, codos y superficies esféricas, con iluminación difusa y especular del visor nativo. Conserva las normales junto a la geometría, las aristas de extrusión y los cambios bruscos de perfil. El número de segmentos aumenta con el tamaño proyectado de cada curva. La selección procedural de base usa hasta 16 nodos, 1.100 referencias y 180.000 triángulos por zona. El panel indica las piezas que siguen diferidas o se omiten al validar los datos. Las superficies de base tienen 16 MiB de caché propios y el detalle adicional usa de 4 a 24 MiB según la memoria disponible estimada.
 
 La vista 3D selecciona la geometría con la perspectiva real de la cámara. La cámara reutiliza los buffers visibles ya enviados a la GPU al rotar, desplazarse o hacer zoom. El lector prepara los elementos que pasan a verse y las variantes finas que faltan. Al alcanzar el límite de memoria puede retirar lotes alejados de la vista. Al cambiar a un encuadre cercano, la escena anterior permanece hasta que terminan las etapas de la nueva. Los cambios de zona publican una base antes del refinamiento. Después agrega geometría de los nodos en memoria y lee otros nodos visibles en segundo plano. El trabajo adicional se limita según la memoria estimada por Chrome y una nueva vista puede interrumpirlo. En equipos con suficiente memoria, la vista general incluye una pasada adicional para geometría pequeña y superficies que quedaron fuera del lote inicial. Al acercarse se admiten piezas más pequeñas y se amplía el presupuesto de la segunda pasada. Dentro de los 30 m, el visor intercala las mallas finas del objeto enfocado y de sus vecinos visibles con la carga de base. Cuando ambas escenas comparten origen, muestra el detalle conforme llega y comparte los buffers durante el cambio de escena. Luego sigue incorporando piezas visibles de fondo en tandas y cede ante una vista nueva.
 
 La apertura directa muestra un sector navegable mientras sigue leyendo el índice y después completa la vista general. La rueda y Caminata anticipan la lectura de nodos por delante de la cámara. El trabajo de anticipación cede ante las solicitudes de dibujo de la vista actual. El lector local trabaja sin enumerar todos los archivos de la carpeta de red. Las vistas también pueden compartir una lectura en curso durante un movimiento corto. Al volver a una maqueta, el visor recupera el último encuadre general validado para la vista provisional mientras lee el índice vigente. En **Opciones → General** se puede consultar y borrar la caché de la maqueta cuando termine de leerse, o guardar un diagnóstico de apertura, geometría y atributos. El índice y los nodos leídos se pueden reutilizar desde la caché de disco en `%LOCALAPPDATA%\PlantaMinima\Cache\models\web-v1`, separada por ruta de maqueta. La versión web usa su propio formato dentro de la carpeta de caché de Planta Mínima y vuelve a leer los archivos cuyo tamaño o fecha de modificación cambió.
+
+## Cambios de 0.9.29
+
+- Los lotes compatibles transfieren índices de 16 bits. Los lotes grandes conservan los de 32 bits y las coordenadas mantienen su precisión.
+- Las subidas pequeñas reutilizan páginas de buffers después de las primeras tandas de apertura. Los segmentos de mediciones y etiquetas reutilizan la configuración de atributos de WebGL.
+- La selección, la medición y Caminata pueden reutilizar un índice por triángulo para piezas densas. El índice se construye en segundo plano al detectar consultas repetidas.
+
+## Cambios de 0.9.28
+
+- Las sombras de contacto tienen más contraste, incluyen bases bajas y se dibujan en vistas cercanas en perspectiva y ortográficas, incluso con luz ambiente al 100 %. En bordes y cambios de nivel conservan las secciones verificadas sobre el piso.
+
+## Cambios de 0.9.27
+
+- En la navegación en perspectiva se dibujan sombras suaves en apoyos cercanos que coinciden con una superficie. Los apoyos se verifican de forma escalonada conforme cambia la vista, con un índice local para plataformas de mucha geometría. Las sombras se dibujan en un único lote de hasta 28 apoyos. El diagnóstico registra su cantidad y tiempo de preparación.
+
+## Cambios de 0.9.26
+
+- En perspectiva, las superficies con el color original y el suelo infinito tienen un degradado tonal sutil según la profundidad. Se acentúa al mirar a ras de la superficie y usa el sombreado existente.
+- La barra muestra Zoom, Resaltar, Enfocar y Mostrar solo seleccionado en ese orden.
+
+## Cambios de 0.9.25
+
+- Se duplican los presupuestos de geometría residente, refinamiento, cachés y exportación de video. El lector admite hasta 1.536 MiB de caché compartida y archivos de hasta 256 MiB por entrada de geometría. Avance temporal puede preparar datos de transición para hasta 131.072 objetos.
+
+- El lector de red agrupa hasta cuatro nodos pequeños de una misma tanda de dibujo y entrega cada nodo a medida que se lee. Los nodos ausentes, grandes o fallidos se leen individualmente.
+- En **Opciones → General → Publicar índice de la maqueta**, el publicador guarda `PlantaMinima-catalogo-v1.pmindex` junto a `octree.bytes`. Se necesita permiso de escritura. Al volver a abrir la maqueta desde el lector local, el visor comprueba el tamaño y la fecha UTC del índice de origen. Si coinciden, muestra una vista general compacta mientras lee el catálogo compartido completo.
+- **Guardar diagnóstico** incluye la preparación de la geometría, la subida a WebGL desde CPU, los intervalos durante la navegación y el dibujo en GPU cuando el navegador ofrece mediciones asíncronas.
+
+En la maqueta grande de red, cuatro aperturas alternadas con la misma revisión y los mismos presupuestos dieron una mediana de 64,7 s de carga en segundo plano con lecturas individuales y 42,3 s con lotes. Ambas variantes dibujaron 3.473 piezas al completar esa etapa. La muestra comprimida del índice compartido ocupó 0,87 MiB y contenía 11.948 objetos.
+
+## Cambios de 0.9.24
+
+- **Avance temporal** acepta exportaciones de Primavera con los identificadores de los campos en la primera fila y los nombres de los atributos en la segunda. En maquetas de red, la búsqueda de coincidencias reutiliza la lectura por lotes del visor.
+
+## Cambios de 0.9.23
+
+- **Iluminación** ofrece Luz natural, Luz fija y Desde la cámara. Una preferencia Web guardada con Sin sombreado se traduce a Desde la cámara con luz ambiente al 100 %. Al exportar una vista al formato original, Luz natural se representa como Luz fija.
+
+## Cambios de 0.9.22
+
+- **Luz natural** combina una luz fija con el color del cielo y el suelo. Los contornos dan prioridad a las siluetas, los cambios de profundidad y las aristas. Durante la navegación con Contorno, el visor aplica SMAA cuando la cadencia permite conservar la fluidez.
+
+## Cambios de 0.9.21
+
+- Al seleccionar un equipo completo, el visor también colorea sus componentes asociados por la jerarquía de origen. Comprueba los atributos de las piezas cercanas en segundo plano.
+
+## Cambios de 0.9.20
+
+- La navegación aplaza la lectura de los objetos que quedan enteramente detrás de superficies opacas ya preparadas. Usa caras reales, por lo que las aberturas siguen dejando ver el interior. La cámara vuelve a comprobar la cobertura al desplazarse. Con recortes, Blueprint, transparencias aplicadas por estilos o exportación de video, se prepara la geometría necesaria para esos modos.
+
+## Cambios de 0.9.19
+
+- La carga en segundo plano conserva los identificadores de los codos y tramos de tubería. El tamaño mínimo se calcula para el objeto completo y los componentes curvos de la zona que se está inspeccionando tienen un umbral de detalle de hasta 2 px.
+- El dibujo mejora la precisión de profundidad cuando la cámara tiene espacio libre. Las intersecciones entre las superficies originales se siguen mostrando según sus cotas.
+
+## Cambios de 0.9.18
+
+- El exportador reutiliza el índice y los nodos ya leídos por el visor. La preparación sigue cubriendo todo el trayecto de cámara y tiene su propia selección de geometría.
+- El lanzador local registra el manejador de lectura una vez por entorno de ejecución de PowerShell, lo que reduce el trabajo por cada nodo de la maqueta.
+
+## Cambios de 0.9.17
+
+- Al exportar un recorrido, el visor prepara la geometría visible a lo largo del movimiento de cámara. El tamaño mínimo se aplica al objeto completo para conservar las piezas pequeñas que lo componen. Si la cobertura del tramo excede la memoria disponible, el exportador la divide en intervalos más cortos.
+
+## Cambios de 0.9.16
+
+- **General → Importar datos del visor original** lee las rutas de `models.txt` y las categorías y campos de `attributes.txt`. Con la maqueta abierta, también acepta `.pmview`, `.pmnotes`, `.pmtours`, `excluded.txt` y recorridos tabulares. Para un catálogo `.pmtours`, seleccioná también las vistas que referencia. Con el lector local, las vistas binarias se guardan una sola vez por contenido en el perfil de Planta Mínima Web.
+- **Excluir lo seleccionado** y **Gestionar exclusiones** guardan UID por maqueta. Las exclusiones se aplican al preparar geometría y se conservan al usar **Mostrar Todo**. El borrado de caché puede programarse mientras hay lecturas y reintentarse al volver a abrir la maqueta.
+- **Atributos → Agregar a Categorías** abre la organización desde un atributo concreto. Se pueden crear o renombrar categorías y asignarles atributos del modelo o personalizados. **General → Evitar colisiones** limita el movimiento de la cámara ante superficies trianguladas residentes.
+- Los recorridos interpolan el campo visual y la luz ambiente. La geometría que cambia de visibilidad, las mediciones y los recuadros de selección se funden durante el movimiento de cámara. Si las dos vistas usan recorte, los límites también se interpolan y el exportador prepara la cobertura intermedia. La ventana de video muestra la tasa acumulada y conserva el resumen final.
+- MP4/H.264, HEVC y WebM pueden escribirse por tramos con **Guardar directamente en un archivo**. **AVI · Sin compresión** escribe los fotogramas RGB y avisa si supera el límite de 4 GiB del contenedor clásico. **HEVC CRF 18 · Lento** usa el FFmpeg/libx265 ya instalado por el visor original o disponible en PATH. El paquete web incluye el codificador del navegador como alternativa. [Escritura a archivo](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemWritableFileStream/write) · [Formato AVI](https://learn.microsoft.com/windows/win32/directshow/avi-riff-file-reference)
+- En una vista asentada, el visor intenta SMAA en equipos compatibles. Las texturas y el shader proceden de la versión MIT incluida en el visor original. Los filtros de igualdad con varios valores de un mismo atributo leen directamente el campo y el UID y aprovechan los índices disponibles.
+
+## Cambios de 0.9.15
+
+- **Perspectiva** recupera la vista inclinada desde la vista superior o una proyección ortográfica, conservando el centro y el zoom.
+- En **Caminata**, la barra espaciadora permite saltar. Si se inicia el salto en movimiento, conserva el rumbo hasta aterrizar.
+- Al cerrar **Cubo de recorte**, se ocultan las líneas y los tiradores de edición y queda activo el volumen elegido. La carga cancela los pedidos de la vista anterior y descarta las piezas exteriores antes de preparar los buffers. Los archivos de nodo que contienen piezas de ambos lados se leen para recuperar las piezas que intersectan el volumen.
 
 ## Cambios de 0.9.14
 

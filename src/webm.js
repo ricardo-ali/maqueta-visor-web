@@ -22,8 +22,29 @@ function waitForVideoQueue(encoder, signal) {
     });
 }
 
-async function createReviewEncoder({width,height,fps,frameCount,format,quality,signal}) {
-    if(format==="mp4"||format==="hevc")return createMp4Encoder({width,height,fps,frameCount,quality,signal,hevc:format==="hevc"});
+function videoFileWriter(stream) {
+    let pending=Promise.resolve(), bytes=0, failure, committed=false;
+    function write(data, position) {
+        const size=data.size??data.byteLength;
+        bytes+=size;
+        pending=pending.then(async()=>{
+            if(!failure)await stream.write(position==null?data:{type:"write",position,data});
+        }).catch(error=>{failure??=error;}).finally(()=>{bytes-=size;});
+    }
+    async function drain(force=false) {
+        if(force||bytes>=4*1024*1024)await pending;
+        if(failure)throw failure;
+    }
+    return {write,drain,
+        async commit(signal){await drain(true);signal?.throwIfAborted();await stream.close();committed=true;},
+        async abort(){if(!committed)await stream.abort().catch(()=>{});}
+    };
+}
+
+async function createReviewEncoder({width,height,fps,frameCount,format,quality,signal,writer,session}) {
+    if(format==="avi")return createUncompressedAvi({width,height,fps,frameCount,writer,signal});
+    if(format==="hevc-slow")return localHevcEncoder({width,height,fps,frameCount,signal,writer,session});
+    if(format==="mp4"||format==="hevc")return createMp4Encoder({width,height,fps,frameCount,quality,signal,writer,hevc:format==="hevc"});
     if (!window.VideoEncoder || !window.VideoFrame) throw new Error("Este navegador no admite exportar video sin conexión.");
     const base = { width, height, framerate: fps, bitrate: reviewBitrate(width,height,fps,quality),
         latencyMode: quality==="fast"?"realtime":"quality", alpha: "discard" };
@@ -61,12 +82,18 @@ async function createReviewEncoder({width,height,fps,frameCount,format,quality,s
         ...element(0xe0, ...num(0xb0, width), ...num(0xba, height))));
     const segment = [...info, ...tracks], cuePoints = [];
     let offset = sumBytes(segment), failure, clusterFrames = [], clusterTime = 0, count = 0;
+    if(writer){
+        const unknownSize=Uint8Array.of(1,255,255,255,255,255,255,255);
+        writer.write(new Blob([...fileHeader,integer(0x18538067),unknownSize,...segment]));
+        segment.length=0;
+    }
     function writeCluster() {
         if (!clusterFrames.length) return;
         const cluster = element(0x1f43b675, ...num(0xe7, clusterTime), ...clusterFrames);
         cuePoints.push(...element(0xbb, ...num(0xb3, clusterTime), ...element(0xb7, ...num(0xf7, 1), ...num(0xf1, offset))));
         offset += sumBytes(cluster);
-        for (const part of cluster) segment.push(part);
+        if(writer)writer.write(new Blob(cluster));
+        else for (const part of cluster) segment.push(part);
         clusterFrames = [];
     }
     const encoder = new VideoEncoder({
@@ -89,6 +116,8 @@ async function createReviewEncoder({width,height,fps,frameCount,format,quality,s
             check();
             const queued=waitForVideoQueue(encoder,signal);
             if (queued) await queued;
+            if(writer)await writer.drain();
+            signal?.throwIfAborted();
             check();
             const timestamp = Math.round(index * 1e6 / fps);
             const duration = Math.round((index + 1) * 1e6 / fps) - timestamp;
@@ -103,6 +132,7 @@ async function createReviewEncoder({width,height,fps,frameCount,format,quality,s
             if (count !== frameCount) throw new Error(`El codificador entregó ${count}/${frameCount} fotogramas.`);
             writeCluster();
             const cues = element(0x1c53bb6b, ...cuePoints);
+            if(writer){writer.write(new Blob(cues));return null;}
             const prefix = [...fileHeader, ...header(0x18538067, offset + sumBytes(cues))];
             return new Blob(prefix.concat(segment, cues), { type: "video/webm" });
         },

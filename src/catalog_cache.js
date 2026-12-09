@@ -1,6 +1,6 @@
 function createCatalogCache(model) {
     const block = 65536;
-    const limit = 256 * 1024 * 1024;
+    const limit = 512 * 1024 * 1024;
     const columns = [
         ["bounds", Float64Array, block * 6], ["uid", Uint32Array, block * 4],
         ["parts", Uint32Array, block], ["triangles", Uint32Array, block],

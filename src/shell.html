@@ -84,9 +84,9 @@
                     <label class="inline"><input id="ground" type="checkbox"> Suelo infinito</label>
                     <div id="groundColorRow"><label for="groundColor">Color de suelo</label><input id="groundColor" type="color"><button type="button" id="sampleGround" aria-pressed="false" disabled></button></div>
                     <label>Modo Textura<select id="textureMode"><option value="normal">Original</option><option value="gray">Sin Color</option><option value="height">Height Map</option><option value="blueprint">Blueprint</option></select></label>
-                    <label>Iluminación<select id="lighting"><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option><option value="flat">Sin sombreado</option></select></label>
+                    <label>Iluminación<select id="lighting"><option value="natural">Luz natural</option><option value="fixed">Luz fija</option><option value="camera">Desde la cámara</option></select></label>
                     <label>Luz ambiente<select id="ambient"><option value="40">40 %</option><option value="60">60 %</option><option value="80">80 %</option><option value="100">100 %</option></select></label>
-                    <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20"></label>
+                    <label>Tamaño mínimo de objeto (px)<input type="number" id="minimumPixels" min="0" max="64" step="1" value="20" title="Los tramos curvos de la zona que se está inspeccionando se dibujan hasta 2 px."></label>
                     <label>Perspectiva<select id="fov"><option value="30">30°</option><option value="45">45°</option><option value="60">60°</option><option value="75">75°</option></select></label>
                 </fieldset>
                 <fieldset class="option-frame">
@@ -102,14 +102,18 @@
                 </fieldset>
                 <fieldset class="option-frame">
                     <legend>General</legend>
+                    <label class="inline"><input type="checkbox" id="avoidCollisions"> Evitar colisiones</label>
                     <div class="option-actions">
                         <button type="button" id="linkConfig">Abrir Configuración</button>
                         <button type="button" id="saveConfig">Guardar copia…</button>
+                        <button type="button" id="migrateNative">Importar datos del visor original</button>
                     </div>
                     <p id="configStatus" class="hint" role="status"></p>
                     <div class="option-actions" id="modelMaintenance" hidden>
                         <button type="button" id="cacheStatus">Consultar caché</button>
                         <button type="button" id="clearModelCache">Borrar caché de esta maqueta</button>
+                        <button type="button" id="publishModelIndex">Publicar índice de la maqueta</button>
+                        <span id="publishModelStatus" role="status"></span>
                         <button type="button" id="saveDiagnostics">Guardar diagnóstico</button>
                         <p id="modelMaintenanceStatus" class="hint" role="status"></p>
                     </div>
@@ -164,6 +168,7 @@
     <div id="attributeMenu" class="attribute-menu" role="menu" aria-label="Acciones del atributo" hidden>
         <button type="button" role="menuitem" data-action="copy">Copiar Valor</button>
         <button type="button" role="menuitem" data-action="select">Seleccionar Todo</button>
+        <button type="button" role="menuitem" data-action="category">Agregar a Categorías</button>
     </div>
     <input id="folder" type="file" webkitdirectory hidden>
     <input id="file" type="file" accept=".bytes,application/octet-stream" hidden>

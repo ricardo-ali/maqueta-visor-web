@@ -1,5 +1,5 @@
 function createPreparedMeshCache(){
-    const storeName="batches", limit=2*1024*1024, maximum=96;
+    const storeName="batches", limit=4*1024*1024, maximum=192;
     let connection;
     function open(){
         if(!globalThis.indexedDB)return Promise.resolve(null);
@@ -11,10 +11,10 @@ function createPreparedMeshCache(){
         });
     }
     function key(model,path,stamp,group,scene){
-        if(!model||!stamp||group.procedural||group.parts.size>512)return null;
+        if(!model||!stamp||group.procedural||group.parts.size>1024)return null;
         let triangles=0;
         for(const {count} of group.parts.values())triangles+=count;
-        if(triangles<4096||triangles>85000)return null;
+        if(triangles<4096||triangles>170_000)return null;
         return `${model}/${path}|${stamp}|${scene.axis}|${scene.origin.join(",")}|`+
             [...group.parts.values()].map(part=>[part.id,part.partId,part.color,part.count,part.aspect].join(",")).join(";");
     }

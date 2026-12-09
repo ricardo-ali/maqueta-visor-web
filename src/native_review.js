@@ -89,18 +89,21 @@ function nativeAppearanceDecode(text){
     const rows=text.trim().split(/\r?\n/).map(line=>line.trim().split(/\s+/));
     const [back,light,ambient,highlight,modelColors,,fov,minimum]=rows[3]?.map(Number)??[];
     const [mode,contours]=rows[12]?.map(Number)??[], [unit,precision]=rows[2]?.slice(3).map(Number)??[];
+    const unshaded=light===2||light===3;
     return {background:["original","dark","light","sky","clouds"][back],selectionMode:["red","yellow","yellow","box"][highlight],
-        fov:[30,45,60,75][fov]??60,lighting:lightModes[light],ambient:ambientLevels[ambient],minimumPixels:minimum,transparency:rows[8]?.[0]!=="0",
+        fov:[30,45,60,75][fov]??60,lighting:unshaded?"camera":["fixed","camera"][light],ambient:unshaded?100:ambientLevels[ambient],minimumPixels:minimum,transparency:rows[8]?.[0]!=="0",
         textureMode:["normal","height","blueprint","gray"][mode]??(modelColors===0?"gray":"normal"),contours:!!contours,
         measureUnit:["m","mm","in","ft"][unit],measurePrecision:[2,3,6][precision],
         compass:["cube","needle","ring","arrow"][Number(rows[17]?.[0])],selectByPart:rows[9]?.[1]==="1"};
 }
 function nativeAppearanceEncode(settings={}){
     const pick=(values,key,fallback)=>Math.max(0,values.indexOf(settings[key]??fallback));
+    const light=settings.lighting==="fixed"||settings.lighting==="natural"?0:1;
+    const ambient=settings.lighting==="flat"?ambientLevels.indexOf(100):pick(ambientLevels,"ambient",60);
     return [
         "MVOPTIONS24","0 2 1 0 30",
         `3 3 3 ${pick(["m","mm","in","ft"],"measureUnit","m")} ${pick([2,3,6],"measurePrecision",3)} 0`,
-        `${pick(["original","dark","light","sky","clouds"],"background","original")} ${pick(lightModes,"lighting","camera")} ${pick(ambientLevels,"ambient",60)} ${settings.selectionMode==="box"?3:settings.selectionMode==="yellow"?2:0} 1 0 ${pick([30,45,60,75],"fov",60)} ${Math.round(settings.minimumPixels??0)}`,
+        `${pick(["original","dark","light","sky","clouds"],"background","original")} ${light} ${ambient} ${settings.selectionMode==="box"?3:settings.selectionMode==="yellow"?2:0} 1 0 ${pick([30,45,60,75],"fov",60)} ${Math.round(settings.minimumPixels??0)}`,
         "2","9","3","1",`${Number(settings.transparency!==false)} 2`,`0 ${Number(!!settings.selectByPart)} 1 0`,"0","80",
         `${pick(["normal","height","blueprint","gray"],"textureMode","normal")} ${Number(!!settings.contours)} 5000000 3495253 314572800`,
         "0","0","0","60",String(pick(["cube","needle","ring","arrow"],"compass","cube")),"1",""
@@ -119,6 +122,28 @@ function nativeAspectEncode(settings,aspectNames){
     if(selected.length===aspectNames.length)return "MVASPECT1\n-1 0\n";
     return `MVASPECT1\n-3 ${selected.length}\n`+selected.map(name=>JSON.stringify(name)).join("\n")+"\n";
 }
+function readNativeNotes(bytes){
+    const reader=nativeTourReader(bytes), magic=reader.text(16), labels=[];
+    if(!/^PMNOTES[1-4]$/.test(magic))throw new Error("Formato de etiquetas original no reconocido.");
+    const model=reader.text(16384);
+    let format;
+    if(magic==="PMNOTES3"||magic==="PMNOTES4"){
+        const size=reader.u()*4/3, hex=()=>"#"+Array.from({length:4},reader.byte).slice(0,3).map(n=>n.toString(16).padStart(2,"0")).join("");
+        format={size,color:hex(),background:hex(),length:magic==="PMNOTES4"?reader.u()/100:.6,leader:true};
+    }
+    const length=reader.count(500,48);
+    for(let i=0;i<length;i++){
+        reader.text(128);
+        const uid=reader.text(128),part=reader.i(),point=nativeAxes(reader.point()),text=reader.text(16384);
+        reader.u();
+        const visible=magic==="PMNOTES1"||!!reader.u(), leader=Number(magic.at(-1))<3||!!reader.u();
+        reader.blob();
+        labels.push({point,text,uid,part,visible,leader});
+    }
+    if(!reader.done())throw new Error("Datos adicionales en las etiquetas.");
+    return {model,labels,format};
+}
+
 function readNativeState(bytes){
     const src=nativeTourReader(bytes), magic=src.text(16);
     if(!["PMVIEW1","PMVIEW2"].includes(magic))throw new Error("Versión de vista nativa desconocida.");
@@ -156,24 +181,14 @@ function readNativeState(bytes){
             }
         }
         if(encodedNotes.length){
-            const notes=nativeTourReader(encodedNotes), notesMagic=notes.text(16);
-            if(!/^PMNOTES[1-4]$/.test(notesMagic)||notes.text(16384)!==model)throw new Error("Etiquetas de otra maqueta.");
-            if(["PMNOTES3","PMNOTES4"].includes(notesMagic)){
-                const size=notes.u()*4/3, hex=()=>{const c=Array.from({length:4},notes.byte);return "#"+c.slice(0,3).map(v=>v.toString(16).padStart(2,"0")).join("");};
-                labelFormat={size,color:hex(),background:hex(),length:notesMagic==="PMNOTES4"?notes.u()/100:.6,leader:true};
-            }
-            const length=notes.count(500,48);
-            for(let i=0;i<length;i++){
-                notes.text(128);const uid=notes.text(128),part=notes.i(), point=nativeAxes(notes.point()), text=notes.text(16384);
-                notes.u();const visible=notesMagic==="PMNOTES1"||!!notes.u();
-                const leader=Number(notesMagic.at(-1))<3||!!notes.u();notes.blob();
-                labels.push({point,text,uid,part,visible,leader});
-            }
-            if(!notes.done())throw new Error("Datos adicionales en las etiquetas.");
+            const notes=readNativeNotes(encodedNotes);
+            if(notes.model!==model)throw new Error("Etiquetas de otra maqueta.");
+            labelFormat=notes.format;
+            labels.push(...notes.labels);
         }
     }
     if(!src.done())throw new Error("Datos adicionales en la vista original.");
-    return {point,yaw,pitch,distance,focus,half,projection,defaultVisible,exceptions,name,appearance,
+    return {model,point,yaw,pitch,distance,focus,half,projection,defaultVisible,exceptions,name,appearance,
         clip:clipEnabled?box:null,styling:hasColors?groupNativeColors(styles):[],paints:groupNativeColors(paints),uidColors,filter,filterActive:!!filter,custom,
         labels,labelFormat,measures,emphasis,picks,nativePattern};
 }
@@ -183,6 +198,18 @@ function nativeViewPose(row,appearance){
     const halfHeight=projection&&half>0?half:distance*Math.tan((appearance.fov??60)*Math.PI/360);
     return {camera:{x,y:z,z:y,span:2*halfHeight*4/3,width:800,height:600,parallel:!!projection},angles:{yaw:normalizeYaw(yaw),pitch},
         nativeParallel:!!projection};
+}
+function portableNativeView(state,row,serialized){
+    const {appearance,picks,exceptions,model,...settings}=state;
+    const group=entries=>{
+        const map=new Map();
+        for(const [uid,part] of entries){if(!map.has(uid))map.set(uid,new Set());map.get(uid).add(part);}
+        return [...map].map(([uid,parts])=>[uid,[...parts]]);
+    };
+    const selectionParts=group(picks);
+    return {...settings,appearance,...nativeViewPose(row,appearance),hold:2,transition:3,
+        selection:selectionParts.map(([uid])=>uid),selectionParts,partVisibility:{defaultVisible:state.defaultVisible,exceptions:group(exceptions)},
+        hidden:[],isolated:null,nativeState:serialized};
 }
 const nativeTimingColumns=["ID","Pausa (s)","Transición (s)"];
 
@@ -216,16 +243,7 @@ function readNativeTour(poses,states,timing){
             chunks.push(Uint8Array.from(atob(parts.get(i)),c=>c.charCodeAt(0)));}
         const bytes=new Uint8Array(chunks.reduce((sum,part)=>sum+part.length,0));
         let offset=0;for(const part of chunks){bytes.set(part,offset);offset+=part.length;}
-        const state=readNativeState(bytes), {appearance,picks,exceptions}=state;
-        const group=entries=>{
-            const map=new Map();
-            for(const [uid,part] of entries){if(!map.has(uid))map.set(uid,new Set());map.get(uid).add(part);}
-            return [...map].map(([uid,parts])=>[uid,[...parts]]);
-        };
-        const view={...state,...nativeViewPose(row,appearance),name:title.trim(),hold:2,transition:3,selection:group(picks).map(([uid])=>uid),
-            selectionParts:group(picks),partVisibility:{defaultVisible:state.defaultVisible,exceptions:group(exceptions)},hidden:[],isolated:null,
-            nativeState:chunks.map((_,i)=>parts.get(i+1)),...times.get(id)};
-        delete view.picks;delete view.exceptions;
+        const view={...portableNativeView(readNativeState(bytes),row,chunks.map((_,i)=>parts.get(i+1))),name:title.trim(),...times.get(id)};
         return {n:+n,view};
     }).sort((a,b)=>a.n-b.n).map(item=>item.view);
     return {name,views};

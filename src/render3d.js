@@ -1,18 +1,47 @@
-function createMeshRenderer(canvas, onLost, onRestored) {
+function createFrameTimings(size = 120) {
+    const recent = new Float64Array(size);
+    let count = 0;
+    return {
+        add(value) { recent[count++ % size] = value; },
+        reset() { count = 0; },
+        summary() {
+            const sorted = recent.slice(0, Math.min(count, size)).sort();
+            if (!sorted.length) return { samples: 0 };
+            return { samples: sorted.length, p50Ms: sorted[Math.ceil(sorted.length*.50)-1],
+                p95Ms: sorted[Math.ceil(sorted.length*.95)-1], maxMs: sorted.at(-1) };
+        }
+    };
+}
+
+function createMeshRenderer(canvas, onLost, onRestored, measure = false) {
     const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
     if (!gl) throw new Error("WebGL 2 no está disponible en este navegador.");
-    let program, view, environment, pendingFrame, raster;
-    let generation=0;
+    let program, view, environment, pendingFrame, raster, smaa;
+    let generation=0, streamedBatches=0;
+    const gpuFrames = createFrameTimings(), uploadTimes = createFrameTimings(), pendingTimes = [];
+    let timerExtension, measuredFrames=0, uploadedBytes=0;
+    function finishGpuTimings() {
+        if (!pendingTimes.length) return;
+        const disjoint = gl.getParameter(timerExtension.GPU_DISJOINT_EXT);
+        while (pendingTimes.length) {
+            const query = pendingTimes[0];
+            if (!disjoint && !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) break;
+            pendingTimes.shift();
+            if (!disjoint) gpuFrames.add(gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6);
+            gl.deleteQuery(query);
+        }
+    }
     const newScene = origin => ({ origin, generation, batches: [], bytes:0, opaqueCount: 0, upgradedParts: new Map() });
-    const archived=[], historyLimit=Math.min(256,Math.max(64,(navigator.deviceMemory||4)*26))*1048576;
+    const archived=[], historyLimit=Math.min(512,Math.max(128,(navigator.deviceMemory||4)*52))*1048576;
     let visible = newScene([0, 0, 0]), staging = null;
-    const rays = createGeometryRays();
+    const rays = createGeometryRays(), triangleIndex=measure?createTriangleIndex():null;
+    const gpuBuffers=createGpuBufferPool(gl);
     let selected = new Set(), hiddenObjects = new Set(), visibleObjects = null, emphasis = false;
-    let drawing = 0, selectionColor, styles = new Map(), clip = null, shownAspects=null, selectedParts=null, partMask=null, neutral=false, fades=false;
+    let drawing = 0, selectionColor, styles = new Map(), clip = null, shownAspects=null, selectedParts=null, partMask=null, neutral=false, fades=false, motion=null;
     let aspectLabels=new Map();
-    let lineVao, lineVertices, lineColors, lineCount = 0, lineIdentity, lineOrigin, materials;
+    let lineVao, lineVertices, lineColors, lineCount = 0, lineIdentity, lineOrigin, materials, lineFade=false;
     const textureSlots = new Map();
-    let outlineProgram, outlineTarget, outlineLoc;
+    let outlineProgram, outlineTarget, outlineLoc, contactShadows;
     const multiDraw=gl.getExtension("WEBGL_multi_draw");
     let drawCounts=new Int32Array(64),drawOffsets=new Int32Array(64);
     const queryOptions=gl.getExtension("WEBGL_debug_renderer_info");
@@ -95,7 +124,9 @@ uniform bool highlight, emphasis, tintSelection, drawLines, useClip;
 uniform vec3 highlightColor;
 uniform vec3 clipMin, clipMax, patternOffset, lightDirection, lightEye;
 uniform float patternScale;
-uniform float ambientLight;
+uniform float ambientLight, surfaceDepthStart;
+uniform vec3 eye;
+uniform bool naturalLight;
 uniform bool overlayDepth;
 uniform highp sampler2D lineDepth;
 uniform bool hasNormals;
@@ -108,6 +139,7 @@ uniform vec3 revealOrigin, revealU, revealV;
 uniform bool neutral;
 uniform highp sampler2DArray materialTextures;
 out vec4 pixel;
+${surfaceDepthGLSL}
 void main() {
     if (drawLines) {
         if(overlayDepth&&gl_FragCoord.z>texelFetch(lineDepth,ivec2(gl_FragCoord.xy),0).r+1e-7)discard;
@@ -149,28 +181,41 @@ void main() {
     if(neutral && style.a<0.)base=vec3(.72);
     if (highlight && tintSelection) base = highlightColor;
     if (emphasis && !highlight) base = vec3(.64);
-    // Planta Mínima's detailed diffuse and specular lighting.
-    float illumination=ambientLight+(1.-ambientLight)*(min(abs(dot(n,lightDirection)),1.)+.25)/1.25;
     vec3 delta = lightEye-surface;
-    float viewLength = dot(delta,delta);
-    if (ambientLight<1. && viewLength>1e-20) {
-        vec3 v = delta*inversesqrt(viewLength);
-        if (dot(n,v) < 0.) n = -n;
-        vec3 midway = lightDirection+v;
-        float midwayLength = dot(midway,midway);
-        if (midwayLength > 1e-20) {
-            float specular = pow(clamp(dot(n,midway)*inversesqrt(midwayLength),0.,1.),24.);
-            illumination += .18*(1.-illumination)*specular;
+    vec3 light;
+    if (naturalLight && textureMode==0 && !highlight && !emphasis && !neutral && style.a<0.) {
+        if (dot(n,delta)<0.) n=-n;
+        float sky = .5+.5*n.z;
+        vec3 fill = mix(vec3(.96,.88,.80),vec3(.86,.94,1.),sky);
+        float sun = clamp(dot(n,lightDirection),0.,1.);
+        light = ambientLight*fill+(1.-ambientLight)*(.18+.82*sun);
+    } else {
+        float illumination=ambientLight+(1.-ambientLight)*(min(abs(dot(n,lightDirection)),1.)+.25)/1.25;
+        float viewLength=dot(delta,delta);
+        if(ambientLight<1. && viewLength>1e-20) {
+            vec3 v=delta*inversesqrt(viewLength);
+            if(dot(n,v)<0.) n=-n;
+            vec3 halfway=lightDirection+v;
+            float squared=dot(halfway,halfway);
+            if(squared>1e-20){
+                float specular=pow(clamp(dot(n,halfway)*inversesqrt(squared),0.,1.),24.);
+                illumination+=.18*(1.-illumination)*specular;
+            }
         }
+        light=vec3(textureMode==1&&!highlight?1.:min(1.,illumination));
     }
-    pixel = vec4(base * (textureMode==1&&!highlight?1.:min(1.,illumination)), material.a*opacity);
+    if (surfaceDepthStart > 0. && !highlight && style.a < 0.) {
+        light *= depthTone(gl_FragCoord.w, surfaceDepthStart, abs(dot(n, eye)));
+    }
+    pixel = vec4(base * light, material.a*opacity);
 }`);
         const uniform = name => gl.getUniformLocation(program, name);
         view = { revealOrigin:uniform("revealOrigin"),revealU:uniform("revealU"),revealV:uniform("revealV"),
             pan: uniform("pan"), right: uniform("right"), up: uniform("up"), eye: uniform("eye"),
             projection: uniform("projection"), parallel:uniform("parallel"), depthRange: uniform("depthRange"), highlight: uniform("highlight"), emphasis: uniform("emphasis"), drawLines: uniform("drawLines"),
             highlightColor: uniform("highlightColor"), tintSelection: uniform("tintSelection"), lineViewport: uniform("lineViewport"), useClip: uniform("useClip"),
-            lightDirection:uniform("lightDirection"),lightEye:uniform("lightEye"),ambientLight:uniform("ambientLight"),hasNormals:uniform("hasNormals"),
+            lightDirection:uniform("lightDirection"),lightEye:uniform("lightEye"),ambientLight:uniform("ambientLight"),surfaceDepthStart:uniform("surfaceDepthStart"),
+            naturalLight:uniform("naturalLight"),hasNormals:uniform("hasNormals"),
             overlayDepth:uniform("overlayDepth"),lineDepth:uniform("lineDepth"),
             textureMode:uniform("textureMode"),heightMap:uniform("heightMap"),clipMin: uniform("clipMin"), clipMax: uniform("clipMax"), style: uniform("style"),styleWeight:uniform("styleWeight"),opacity:uniform("opacity"),neutral:uniform("neutral"), revealPlane:uniform("revealPlane"),patternOffset: uniform("patternOffset"),patternScale:uniform("patternScale"), materialTextures:uniform("materialTextures") };
         gl.activeTexture(gl.TEXTURE1);
@@ -181,9 +226,19 @@ void main() {
         gl.activeTexture(gl.TEXTURE0);textureSlots.clear();
         for(const item of new Set(styles.values()))prepareMaterial(item);
         lineVao=gl.createVertexArray(); lineVertices=gl.createBuffer(); lineColors=gl.createBuffer();
+        gl.bindVertexArray(lineVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,lineVertices);
+        for (const [attribute,size,offset] of [[0,3,0],[2,3,12],[3,2,24]]) {
+            gl.enableVertexAttribArray(attribute);gl.vertexAttribPointer(attribute,size,gl.FLOAT,false,32,offset);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER,lineColors);
+        gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,0,0);
+        gl.bindVertexArray(null);
         lineIdentity=lineOrigin=undefined;
         environment = createEnvironmentRenderer(gl, programFrom, () => { if (pendingFrame) draw(...pendingFrame); });
-        outlineProgram=outlineTarget=occlusionProgram=undefined;
+        smaa?.dispose();
+        smaa=createSmaa(gl,programFrom,()=>{if(pendingFrame)draw(...pendingFrame);});
+        outlineProgram=outlineTarget=occlusionProgram=contactShadows=undefined;
         gl.enable(gl.DEPTH_TEST);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
@@ -196,7 +251,7 @@ void main() {
     }
 
     function startOutline(width,height){
-        if(width*height*8>128*1024*1024)return false;
+        if(width*height*8>256*1024*1024)return false;
         if(!outlineProgram){
             outlineProgram=programFrom(`#version 300 es
 void main(){vec2 position=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
@@ -245,7 +300,8 @@ void main(){
         vec3 ink=center.rgb;
         float inkDepth=z;
         for(int axis=0;axis<2;axis++){
-            ivec2 q=min(at+(axis==0?ivec2(1,0):ivec2(0,1)),size-1);
+            ivec2 stepAt=axis==0?ivec2(1,0):ivec2(0,1);
+            ivec2 q=min(at+stepAt,size-1);
             float nz=texelFetch(sceneDepth,q,0).r;
             if(z==1.&&nz==1.)continue;
             vec3 color=texelFetch(sceneColor,q,0).rgb;
@@ -256,6 +312,14 @@ void main(){
                 float nd=linearDepth(nz);
                 float colorEdge=smoothstep(.08,.22,length(center.rgb-color));
                 float depthEdge=smoothstep(.01,.035,abs(d-nd)/max(min(d,nd),clipPlanes.x));
+                vec3 a=center.rgb/max(.14,max(center.r,max(center.g,center.b)));
+                vec3 b=color/max(.14,max(color.r,max(color.g,color.b)));
+                colorEdge*=smoothstep(.12,.38,length(a-b));
+                float before=texelFetch(sceneDepth,max(at-stepAt,ivec2(0)),0).r;
+                if(before<1.){
+                    float bend=abs((nd-d)+(linearDepth(before)-d))/max(d,clipPlanes.x);
+                    depthEdge=max(depthEdge,.7*smoothstep(.003,.021,bend));
+                }
                 strength=max(colorEdge,depthEdge);
             }
             float front=min(z,nz);
@@ -338,7 +402,7 @@ void main(){
     function release(resource) {
         if (--resource.references) return;
         gl.deleteVertexArray(resource.vao);
-        for (const buffer of resource.buffers) gl.deleteBuffer(buffer);
+        for (const buffer of resource.buffers) gpuBuffers.release(buffer);
     }
 
     function dispose(scene) {
@@ -358,6 +422,7 @@ void main(){
     function evict(ids,scene=visible) {
         if(!ids?.length)return;
         sceneSerial++;
+        if(scene===visible)contactShadows?.reset();
         const drop=new Set(ids);
         scene.opaqueCount=0;
         scene.batches=scene.batches.filter(batch=>{
@@ -371,7 +436,7 @@ void main(){
 
     const batchIds=scene=>scene.batches.flatMap(batch=>batch.batchId==null?[]:[batch.batchId]);
     function residency() {
-        if (!visible.batches.length) return null;
+        if (visible.generation!==generation||!visible.batches.length) return null;
         return {origin:visible.origin,batches:batchIds(visible),archived:archived.flatMap(batchIds)};
     }
 
@@ -379,7 +444,7 @@ void main(){
         if(!scene.batches.length||scene.batches[0].batchId==null||scene.bytes>historyLimit){dispose(scene);return;}
         archived.push(scene);
         let total=archived.reduce((bytes,item)=>bytes+item.bytes,0);
-        while(total>historyLimit||archived.length>3){
+        while(total>historyLimit||archived.length>6){
             const oldest=archived.shift();
             total-=oldest.bytes;
             dispose(oldest);
@@ -423,10 +488,13 @@ void main(){
 
     function clear(origin = [0, 0, 0]) {
         sceneSerial++;
+        contactShadows?.reset(true);
+        triangleIndex?.clear();
         clearOcclusion();
         discardStaging();
         dispose(visible);
         for(const scene of archived.splice(0))dispose(scene);
+        gpuBuffers.clear();streamedBatches=0;
         visible = newScene(origin);
     }
 
@@ -462,34 +530,39 @@ void main(){
     function add(batch, upgrade = false, early = false, batchId) {
         if (gl.isContextLost()) return;
         sceneSerial++;
+        const uploadStarted = measure ? performance.now() : 0;
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
         const buffers = [];
-        const upload = (target, data) => {
-            const buffer = gl.createBuffer();
-            gl.bindBuffer(target, buffer);
-            gl.bufferData(target, data, gl.STATIC_DRAW);
-            buffers.push(buffer);
+        // Keep transient artwork and the first visible batches on direct buffers.
+        const pooling = batchId != null && ++streamedBatches > 6;
+        const upload=(target,data)=>{
+            const allocation=gpuBuffers.upload(target,data,pooling);
+            buffers.push(allocation);
+            return allocation.offset;
         };
-        upload(gl.ARRAY_BUFFER, batch.vertices);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-        upload(gl.ARRAY_BUFFER, batch.colors);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-        if (batch.normals) {
-            upload(gl.ARRAY_BUFFER, batch.normals);
-            gl.enableVertexAttribArray(2);
-            gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+        function attribute(index,data,size,type,normalized=false) {
+            const offset=upload(gl.ARRAY_BUFFER,data);
+            gl.enableVertexAttribArray(index);
+            gl.vertexAttribPointer(index,size,type,normalized,0,offset);
         }
-        upload(gl.ELEMENT_ARRAY_BUFFER, batch.indices);
+        attribute(0,batch.vertices,3,gl.FLOAT);
+        attribute(1,batch.colors,4,gl.UNSIGNED_BYTE,true);
+        if(batch.normals)attribute(2,batch.normals,3,gl.FLOAT);
+        const indexOffset=upload(gl.ELEMENT_ARRAY_BUFFER,batch.indices);
         gl.bindVertexArray(null);
-        const { vertices, indices, opaque, partBounds, partEnds, objectIds, partIds, aspects } = batch;
+        const { vertices, indices, opaque, partBounds, partEnds, objectIds, partIds, aspects, objectBounds, procedural } = batch;
+        if (measure && batchId != null) {
+            uploadTimes.add(performance.now() - uploadStarted);
+            uploadedBytes += vertices.byteLength + indices.byteLength + batch.colors.byteLength + (batch.normals?.byteLength ?? 0);
+        }
         const target = staging ?? visible;
         const bytes=vertices.byteLength*2+indices.byteLength*2+batch.colors.byteLength+(batch.normals?.byteLength??0)+
-            [partBounds,partEnds,objectIds,partIds,aspects].reduce((size,table)=>size+(table?.byteLength??0),0);
-        const resource = {vao,buffers,references:0,bytes};
-        const geometry = {batchId,resource,count:indices.length,vertices,indices,opaque,partBounds,partEnds,objectIds,partIds,aspects,
+            [partBounds,partEnds,objectIds,partIds,aspects,objectBounds].reduce((size,table)=>size+(table?.byteLength??0),0);
+        const indexBytes = indices.BYTES_PER_ELEMENT;
+        const indexType = indexBytes === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
+        const resource = {vao,buffers,references:0,bytes,indexBytes,indexType,indexOffset};
+        const geometry = {batchId,resource,count:indices.length,vertices,indices,opaque,partBounds,partEnds,objectIds,partIds,aspects,objectBounds,procedural,
             replaces:upgrade,hasNormals:!!batch.normals,bounds:batch.bounds};
         function attach(scene) {
             if (upgrade) {
@@ -516,30 +589,54 @@ void main(){
         batch.ranges = [];
         batch.hiddenParts = null;
         batch.styledTranslucent = null;
+        batch.visibilityFades=false;
         const marksSelection = selected.size && (emphasis || selectionColor);
-        if (!batch.objectIds || (!marksSelection && !scene.upgradedParts.size && !hiddenObjects.size && !visibleObjects && !styles.size && !shownAspects && !partMask)) return;
+        if (!batch.objectIds || (!marksSelection && !scene.upgradedParts.size && !hiddenObjects.size && !visibleObjects && !styles.size && !shownAspects && !partMask&&!motion)) return;
         for (let i = 0; i < batch.objectIds.length; i++) {
             const id = batch.objectIds[i], replacement=scene.upgradedParts.get(id)?.get(batch.partIds?.[i]);
-            const hidden = hiddenObjects.has(id) || (visibleObjects && !visibleObjects.has(id)) ||
-                (replacement && replacement!==batch.resource) || shownAspects?.has(batch.aspects?.[i]??0) ||
-                (partMask&&partMask.defaultVisible===!!partMask.exceptions.get(id)?.has(batch.partIds?.[i]));
+            const part=batch.partIds?.[i];
+            let hiddenByView=hiddenObjects.has(id)||(visibleObjects&&!visibleObjects.has(id))||
+                (partMask&&partMask.defaultVisible===!!partMask.exceptions.get(id)?.has(part));
+            let visibilityFade;
+            if(motion){
+                const from=visibleInMotion(motion.data.from,id,part), to=visibleInMotion(motion.data.to,id,part);
+                hiddenByView=motion.locked?.has(id)||!from&&!to;
+                if(from!==to&&!hiddenByView){visibilityFade=to?1:-1;batch.visibilityFades=true;}
+            }
+            const hidden = hiddenByView ||
+                (replacement && replacement!==batch.resource) || shownAspects?.has(batch.aspects?.[i]??0);
             const aspect=batch.aspects?.[i]??0, style=styles.get(id);
             const material=style?.[9]?materialForAspect(style,aspectLabels.get(aspect),aspect):style;
             const highlighted = !!marksSelection && selected.has(id) && (!selectedParts?.has(id) || selectedParts.get(id).has(batch.partIds[i]));
             const centerline=material?.[7]?.get(batch.partIds?.[i]);
-            if (!hidden && !highlighted && !material) continue;
+            if (!hidden && !highlighted && !material&&!visibilityFade) continue;
             if (hidden) (batch.hiddenParts ??= new Set()).add(i);
             if(material?.[10]&&material[4]<1)(batch.styledTranslucent??=new Set()).add(i);
             const start = i ? batch.partEnds[i - 1] : 0;
             const last = batch.ranges.at(-1);
-            if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material&&last[5]===centerline) last[1] = batch.partEnds[i];
-            else batch.ranges.push([start, batch.partEnds[i], hidden, highlighted, material,centerline]);
+            if (last?.[1] === start && last[2] === hidden && last[3] === highlighted && last[4] === material&&last[5]===centerline&&last[6]===visibilityFade) last[1] = batch.partEnds[i];
+            else {
+                const range=[start,batch.partEnds[i],hidden,highlighted,material,centerline];
+                if(visibilityFade)range[6]=visibilityFade;
+                batch.ranges.push(range);
+            }
         }
+    }
+    function visibleInMotion(state,id,part){
+        return !state.hidden.has(id)&&(!state.only||state.only.has(id))&&
+            (!state.parts||state.parts.defaultVisible!==!!state.parts.exceptions.get(id)?.has(part));
+    }
+    function visibilityTransition(data,mix=1,locked=null){
+        if(!data&&!motion)return;
+        if(motion&&motion.data===data&&motion.locked===locked){motion.mix=mix;return;}
+        motion=data?{data,mix,locked}:null;
+        refreshRanges();
     }
 
     function refreshRanges(ids) {
         if(ids?.size===0)return;
         sceneSerial++;
+        contactShadows?.reset();
         const only=ids?.size===1?ids.values().next().value:undefined;
         const needs=batch=>!ids||(only===undefined?batch.objectIds?.some(id=>ids.has(id)):batch.objectIds?.includes(only));
         for (const batch of visible.batches) if(needs(batch))updateRanges(batch,visible);
@@ -559,6 +656,7 @@ void main(){
 
     function drawRange(batch, first, end, transparent=false, cutoff=null, fadedOnly=false) {
         if(first>=end)return;
+        const {indexBytes,indexType,indexOffset}=batch.resource;
         if(cutoff){
             let part=0;
             while(part<batch.partEnds.length&&batch.partEnds[part]<=first)part++;
@@ -571,11 +669,11 @@ void main(){
             function span(from,to){
                 if(to<=from)return;
                 if(!grouped){drawRange(batch,from,to,transparent,null,fadedOnly);return;}
-                drawCounts[ranges]=to-from;drawOffsets[ranges++]=from*4;
+                drawCounts[ranges]=to-from;drawOffsets[ranges++]=indexOffset+from*indexBytes;
             }
             for(;part<batch.partEnds.length&&at<end;part++){
                 const stop=Math.min(end,batch.partEnds[part]);
-                if(cutoff(batch.partBounds,part*6)){
+                if(cutoff(batch.objectBounds??batch.partBounds,part*6,batch.procedural)){
                     span(first,at);
                     first=stop;
                 }
@@ -585,12 +683,11 @@ void main(){
             if(grouped&&ranges){
                 gl.bindVertexArray(batch.resource.vao);gl.uniform1i(view.hasNormals,Number(batch.hasNormals));
                 gl.uniform1f(view.opacity,emphasis?.4:1);
-                if(ranges===1)gl.drawElements(gl.TRIANGLES,drawCounts[0],gl.UNSIGNED_INT,drawOffsets[0]);
-                else multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES,drawCounts,0,gl.UNSIGNED_INT,drawOffsets,0,ranges);
+                if(ranges===1)gl.drawElements(gl.TRIANGLES,drawCounts[0],indexType,drawOffsets[0]);
+                else multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES,drawCounts,0,indexType,drawOffsets,0,ranges);
             }
             return;
         }
-        if (first >= end) return;
         gl.bindVertexArray(batch.resource.vao);
         gl.uniform1i(view.hasNormals,Number(batch.hasNormals));
         const ranges = batch.ranges, baseOpacity = emphasis ? .4 : 1;
@@ -603,13 +700,14 @@ void main(){
             else hi=middle;
         }
         for (let i=lo;i<ranges.length;i++) {
-            const [start, stop, hidden, highlighted, material,centerline]=ranges[i];
+            const [start, stop, hidden, highlighted, material,centerline,visibilityFade]=ranges[i];
             if (start >= end) break;
-            if (drawBase && start > first) gl.drawElements(gl.TRIANGLES, start - first, gl.UNSIGNED_INT, first * 4);
+            if (drawBase && start > first) gl.drawElements(gl.TRIANGLES, start - first, indexType, indexOffset+first*indexBytes);
             const from = Math.max(start, first);
             first = Math.min(stop, end);
-            const opacity=(material?.[4]??1)*(highlighted?1:baseOpacity);
-            if (!hidden && !(material?.[10]&&material[4]<1&&!raster.showTransparency) &&
+            const weight=visibilityFade?(visibilityFade>0?motion.mix:1-motion.mix):1;
+            const opacity=(material?.[4]??1)*(highlighted?1:baseOpacity)*weight;
+            if (!hidden && opacity>0 && !(material?.[10]&&material[4]<1&&!raster.showTransparency) &&
                 (fadedOnly?opacity<1:(transparent||opacity>=1))) {
                 if(opacity!==baseOpacity)gl.uniform1f(view.opacity,opacity);
                 if(highlighted)gl.uniform1i(view.highlight,1);
@@ -633,7 +731,7 @@ void main(){
                     }
                     if(material[5]!=null&&material[3]>0)loadMaterial(material[3]-1);
                 }
-                gl.drawElements(gl.TRIANGLES, first - from, gl.UNSIGNED_INT, from * 4);
+                gl.drawElements(gl.TRIANGLES, first - from, indexType, indexOffset+from*indexBytes);
                 if(highlighted)gl.uniform1i(view.highlight,0);
                 if (material){
                     gl.uniform4f(view.style,0,0,0,-1);
@@ -642,7 +740,7 @@ void main(){
                 if(opacity!==baseOpacity)gl.uniform1f(view.opacity,baseOpacity);
             }
         }
-        if (drawBase && first < end) gl.drawElements(gl.TRIANGLES, end - first, gl.UNSIGNED_INT, first * 4);
+        if (drawBase && first < end) gl.drawElements(gl.TRIANGLES, end - first, indexType, indexOffset+first*indexBytes);
     }
 
     function clearOcclusion(){
@@ -734,8 +832,10 @@ void main(){
         lineIdentity=lines; lineOrigin=origin; lineCount=(lines?.length ?? 0)*6;
         if (!lineCount) return;
         const vertices=new Float32Array(lineCount*8), colors=new Uint8Array(lineCount*4);
+        lineFade=false;
         let i=0,c=0;
-        for (const {a,b,color,width=1} of lines) {
+        for (const {a,b,color,width=1,alpha=1} of lines) {
+            if(alpha<1)lineFade=true;
             // At the second endpoint the tangent reverses, so use the opposite side sign.
             for (const corner of [0,1,3,0,3,2]) {
                 const end=corner>=2, p=end?b:a, other=end?a:b;
@@ -743,16 +843,11 @@ void main(){
                 for(let axis=0;axis<3;axis++)vertices[i++]=other[axis]-origin[axis];
                 vertices[i++]=width;
                 vertices[i++]=((corner&1)!==0)===end?1:-1;
-                colors.set(color,c); colors[c+3]=255; c+=4;
+                colors.set(color,c); colors[c+3]=Math.round(255*alpha); c+=4;
             }
         }
-        gl.bindVertexArray(lineVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER,lineVertices); gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
-        for (const [attribute, size, offset] of [[0,3,0],[2,3,12],[3,2,24]]) {
-            gl.enableVertexAttribArray(attribute); gl.vertexAttribPointer(attribute,size,gl.FLOAT,false,32,offset);
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER,lineColors); gl.bufferData(gl.ARRAY_BUFFER,colors,gl.DYNAMIC_DRAW);
-        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1,4,gl.UNSIGNED_BYTE,true,0,0);
+        gl.bindBuffer(gl.ARRAY_BUFFER,lineVertices);gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER,lineColors);gl.bufferData(gl.ARRAY_BUFFER,colors,gl.DYNAMIC_DRAW);
     }
 
     function inView(bounds,pan,axes,distance,far,horizontal,vertical,parallel) {
@@ -774,7 +869,7 @@ void main(){
         for(const batch of batches){
             for(let i=batch.partEnds.length-1;i>=0&&batch.partEnds[i]>batch.opaque;i--){
                 if(++examined>1024)return false;
-                if(batch.hiddenParts?.has(i)||cutoff?.(batch.partBounds,i*6))continue;
+                if(batch.hiddenParts?.has(i)||cutoff?.(batch.objectBounds??batch.partBounds,i*6,batch.procedural))continue;
                 const at=i*6,b=batch.partBounds;
                 if(visibleBox&&!visibleBox(b.subarray(at,at+6)))continue;
                 const depth=forward[0]*(b[at]+b[at+3])+forward[1]*(b[at+1]+b[at+4])+forward[2]*(b[at+2]+b[at+5]);
@@ -820,6 +915,14 @@ void main(){
             drawing = 0;
             const [camera,angles,viewport,options,groundLevel,focusDepth,viewFar,lines] = pendingFrame;
             if (canvas.hidden || gl.isContextLost() || !camera) return;
+            let gpuQuery;
+            if (timerExtension && visible.batches[0]?.batchId != null) {
+                finishGpuTimings();
+                if (++measuredFrames % 8 === 1 && pendingTimes.length < 4) {
+                    gpuQuery = gl.createQuery();
+                    if (gpuQuery) gl.beginQuery(timerExtension.TIME_ELAPSED_EXT, gpuQuery);
+                }
+            }
             const width = Math.round(viewport.width * viewport.ratio);
             const height = Math.round(viewport.height * viewport.ratio);
             if (canvas.width !== width) canvas.width = width;
@@ -833,9 +936,11 @@ void main(){
             const aspects = width / height, tangent = Math.tan(options.fov * Math.PI / 360);
             const distance = cameraDistance(camera, options.fov, width, height);
             const axes = cameraAxes(angles);
+            const surfaceDepthStart = options.textureMode === "normal" && !camera.parallel && !emphasis && !neutral && (options.ambient ?? 60) < 100
+                ? Math.max(3, distance / 3) : 0;
             if (!blueprint && (options.background === "clouds" || options.ground)) {
                 gl.clear(gl.DEPTH_BUFFER_BIT);
-                environment.draw(options, camera, axes, distance, aspects, tangent, groundLevel);
+                environment.draw(options, camera, axes, distance, aspects, tangent, groundLevel, surfaceDepthStart);
             } else {
                 gl.clearColor(...viewerBackgrounds[blueprint?"blueprint":options.background], 1);
                 gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -846,6 +951,7 @@ void main(){
             gl.uniform1i(view.emphasis, Number(emphasis));
             gl.uniform1i(view.neutral,Number(neutral));gl.uniform1f(view.opacity,1);
             gl.uniform1i(view.textureMode,options.textureMode==="height"?1:options.textureMode==="gray"?2:0);
+            gl.uniform1f(view.surfaceDepthStart,surfaceDepthStart);
             const span=(options.elevationRange??5)*2,inner=Math.max(1,span/100);
             gl.uniform4f(view.heightMap,.5+(origin[2]-groundLevel)/span,1/span,inner,.25/(.5-.25/inner));
             gl.uniform1i(view.tintSelection, Number(!!selectionColor));
@@ -860,23 +966,28 @@ void main(){
             gl.uniform3f(view.right, ...axes.right);
             gl.uniform3f(view.up, ...axes.up);
             gl.uniform3f(view.eye, ...axes.eye);
-            const light=options.lighting==="fixed"?[.4,.5,.8]:axes.eye.map((v,i)=>v*.6+axes.up[i]*.8-axes.right[i]*.4);
+            const natural=options.lighting==="natural";
+            const light=natural||options.lighting==="fixed"?[.4,.5,.8]:axes.eye.map((v,i)=>v*.6+axes.up[i]*.8-axes.right[i]*.4);
             const length=Math.hypot(...light);
             gl.uniform3fv(view.lightDirection,light.map(value=>value/length));
-            gl.uniform1f(view.ambientLight,options.lighting==="flat"?1:(options.ambient??60)/100);
+            gl.uniform1f(view.ambientLight,(options.ambient??60)/100);
+            gl.uniform1i(view.naturalLight,Number(natural));
             gl.uniform3f(view.lightEye,camera.x-origin[0]+axes.eye[0]*distance,camera.y-origin[1]+axes.eye[1]*distance,camera.z-origin[2]+axes.eye[2]*distance);
             const parallel=!!camera.parallel, horizontal=parallel?camera.span*.5:aspects*tangent, vertical=parallel?horizontal/aspects:tangent;
             gl.uniform1i(view.parallel,Number(parallel));
             gl.uniform2f(view.projection,1/horizontal,1/vertical);
-            const near = Math.max(.001, Math.min(distance, Math.max(.3, focusDepth)) * .003);
+            let near = Math.max(.001, Math.min(distance, Math.max(.3, focusDepth)) * .003);
             const far = Math.max(1, distance * 9, viewFar);
             const inFrame=batches.filter(batch=>inView(batch.bounds,pan,axes,distance,far,horizontal,vertical,parallel));
+            const eye=pan.map((value,i)=>value+axes.eye[i]*distance);
+            const preciseNear=Math.min(2,distance*.04);
+            if(!parallel&&preciseNear>near&&rays.clearNearPlane(inFrame,eye,axes,preciseNear,horizontal,vertical))near=preciseNear;
             gl.uniform3f(view.depthRange,distance,(parallel?2:far+near)/(far-near),parallel?-(far+near)/(far-near):-2*far*near/(far-near));
             const forward=axes.eye.map(value=>-value);
-            const cutoff=rays.pixelCutoff(pan.map((value,i)=>value+axes.eye[i]*distance),forward,
-                viewport.height/(2*tangent),options.minimumPixels,parallel?viewport.width/camera.span:0);
+            const cutoff=rays.pixelCutoff(eye,forward,
+                viewport.height/(2*tangent),options.minimumPixels,parallel?viewport.width/camera.span:0,rays.curveDetail(distance));
             raster={origin,forward,near,far,cutoff,showTransparency:options.transparency};
-            const allowQueries=(!immediate&&queryHardware||options.probeOcclusion===true)&&!clip&&!styles.size&&!emphasis&&!blueprint&&inFrame.length>=3;
+            const allowQueries=(!immediate&&queryHardware||options.probeOcclusion===true)&&!clip&&!styles.size&&!emphasis&&!motion&&!blueprint&&inFrame.length>=3;
             const queryKey=allowQueries?[sceneSerial,...origin,...pan,angles.yaw,angles.pitch,distance,near,far,horizontal,vertical,+parallel,width,height,options.minimumPixels].join("/") : null;
             if(queryKey!==occlusionKey){clearOcclusion();occlusionKey=queryKey;occlusionSince=performance.now();}
             gl.disable(gl.BLEND);
@@ -885,10 +996,16 @@ void main(){
                 if(allowQueries&&opaqueCount){
                     occlusionPass(inFrame,box=>conservativeScreenBox(box,pan,axes,distance,near,far,horizontal,vertical,parallel,width,height));
                 }
-                if(options.transparency||fades||emphasis){
+                const shadedView=options.textureMode==="normal"||options.textureMode==="gray";
+                if (shadedView && options.contactShadows && distance < 70 && !emphasis && !neutral && !clip && !motion && opaqueCount) {
+                    contactShadows ??= createContactShadows(gl,programFrom,rays,()=>{if(pendingFrame)draw(...pendingFrame);});
+                    contactShadows.prepare(visible,inFrame,eye,forward,cutoff,options.ground?groundLevel-origin[2]:null,sceneSerial);
+                    if(contactShadows.draw(pan,axes,distance,near,far,horizontal,vertical,parallel))gl.useProgram(program);
+                } else contactShadows?.reset();
+                if(options.transparency||fades||emphasis||motion){
                     gl.enable(gl.BLEND);
                     gl.depthMask(false);
-                    if(!fades&&!emphasis&&options.transparency&&drawTransparentParts(inFrame,forward,cutoff,
+                    if(!fades&&!emphasis&&!motion&&options.transparency&&drawTransparentParts(inFrame,forward,cutoff,
                         box=>inView(box,pan,axes,distance,far,horizontal,vertical,parallel))){
                         gl.disable(gl.BLEND);gl.depthMask(true);
                     }else{
@@ -897,9 +1014,9 @@ void main(){
                             return b?forward.reduce((sum,value,i)=>sum+value*(b[i]+b[i+3]),0):0;
                         };
                         const blended=inFrame.filter(batch=>(options.transparency&&batch.count>batch.opaque)||
-                            ((fades||emphasis)&&batch.opaque)).map(batch=>({batch,depth:depth(batch)})).sort((a,b)=>b.depth-a.depth);
+                            ((fades||emphasis||batch.visibilityFades)&&batch.opaque)).map(batch=>({batch,depth:depth(batch)})).sort((a,b)=>b.depth-a.depth);
                         for(const {batch} of blended){
-                            if(fades||emphasis)drawRange(batch,0,batch.opaque,true,cutoff,true);
+                            if(fades||emphasis||batch.visibilityFades)drawRange(batch,0,batch.opaque,true,cutoff,true);
                             if(options.transparency)drawRange(batch,batch.opaque,batch.count,true,cutoff);
                         }
                     }
@@ -908,14 +1025,21 @@ void main(){
             if(outlined){compositeOutline(blueprint,near,far,horizontal,vertical,parallel);gl.useProgram(program);}
             uploadLines(lines,origin);
             if (lineCount) {
-                gl.disable(gl.BLEND);gl.depthMask(true);gl.uniform1i(view.drawLines,1);
                 if(outlined){gl.clear(gl.DEPTH_BUFFER_BIT);gl.uniform1i(view.overlayDepth,1);}
+                if(lineFade)gl.enable(gl.BLEND);else gl.disable(gl.BLEND);
+                gl.depthMask(!lineFade);gl.uniform1i(view.drawLines,1);
                 gl.uniform2f(view.lineViewport,viewport.width,viewport.height);
                 gl.depthFunc(gl.LEQUAL);
                 gl.bindVertexArray(lineVao); gl.drawArrays(gl.TRIANGLES,0,lineCount);
                 gl.depthFunc(gl.LESS);
+                if(lineFade){gl.disable(gl.BLEND);gl.depthMask(true);}
             }
             gl.bindVertexArray(null);
+            if(batches.length&&(options.smaa===true&&queryHardware||options.probeSmaa===true))smaa.apply(width,height);
+            if (gpuQuery) {
+                gl.endQuery(timerExtension.TIME_ELAPSED_EXT);
+                pendingTimes.push(gpuQuery);
+            }
             return inFrame.length;
         }
         if (immediate) { if (drawing) cancelAnimationFrame(drawing); return display(); }
@@ -923,10 +1047,19 @@ void main(){
     }
 
     initialize();
-    canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); environment.abort(); clear(); onLost(); });
-    canvas.addEventListener("webglcontextrestored", () => { initialize(); onRestored(); });
+    if (measure) timerExtension = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+    canvas.addEventListener("webglcontextlost", event => {
+        event.preventDefault(); pendingTimes.length = 0; timerExtension = null;
+        environment.abort(); smaa.dispose(); clear(); onLost();
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+        initialize();
+        if (measure) timerExtension = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+        onRestored();
+    });
     function hit(ray, opaqueOnly, result, maximum) {
-        return rays.nearest(visible.batches,visible.origin,ray,opaqueOnly,result,maximum,clip,ray.axes&&raster?.origin===visible.origin?raster:undefined);
+        return rays.nearest(visible.batches,visible.origin,ray,opaqueOnly,result,maximum,clip,
+            ray.axes&&raster?.origin===visible.origin?raster:undefined,triangleIndex?.lookup);
     }
     function trace(ray, opaqueOnly, maximum = Infinity, capturePart=false) {
         const result = {capturePart};
@@ -941,7 +1074,21 @@ void main(){
         return "#"+Array.from(pixel.subarray(0,3),channel=>channel.toString(16).padStart(2,"0")).join("");
     }
     return { clear, begin, publish, discardStaging, invalidateModel, currentModel:()=>visible.generation===generation,
-        residency, resumeZone, coverage, add, draw, flush, hit, trace, sampleColor, pick: (ray, opaqueOnly) => trace(ray, opaqueOnly).id, select, visibility, partVisibility:value=>{partMask=value??null;refreshRanges();}, aspects:value=>{shownAspects=value;refreshRanges();},
+        residency, resumeZone, coverage, add, draw, flush, hit, trace, sampleColor,smaaStatus:()=>smaa.status(),
+        resetTimings() {
+            for (const query of pendingTimes.splice(0)) gl.deleteQuery(query);
+            gpuFrames.reset(); uploadTimes.reset(); uploadedBytes = measuredFrames = 0;
+            contactShadows?.resetTimings();
+            gpuBuffers.resetTimings();
+        },
+        timings() {
+            if (timerExtension) finishGpuTimings();
+            return { uploadCpu:uploadTimes.summary(), uploadedBytes, drawGpu:timerExtension ? gpuFrames.summary() : null,
+                contactShadows:contactShadows?.status()??null,triangleIndex:triangleIndex?.status()??null,gpuBuffers:gpuBuffers.status() };
+        },
+        warmClouds:()=>environment.loadClouds(),contextLost:()=>gl.isContextLost(),
+        canDeferOccluded:()=>!clip&&!styles.size&&!emphasis&&!motion&&!partMask,
+        pick: (ray, opaqueOnly) => trace(ray, opaqueOnly).id, select, visibility,visibilityTransition, partVisibility:value=>{partMask=value??null;refreshRanges();}, aspects:value=>{shownAspects=value;refreshRanges();},
         async warmMaterials(values){
             for(const material of new Set(values))prepareMaterial(material);
             await Promise.all(textureSlots.values());

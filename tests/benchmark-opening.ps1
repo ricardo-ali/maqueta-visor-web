@@ -6,6 +6,7 @@ param(
     [string[]]$EquipmentUid,
     [ValidateRange(1, 4)][int]$Rounds = 1,
     [switch]$Warm,
+    [switch]$BenchmarkBackground,
     [switch]$RequirePreparedVideo,
     [switch]$KeepReaderCache
 )
@@ -45,6 +46,7 @@ foreach ($round in 1..$Rounds) {
                     ViewerUrl = "$address#$key"
                     ModelFolder = $model
                     OpeningBenchmark = $true
+                    BenchmarkBackground = [bool]$BenchmarkBackground
                     SkipGestureTests = $true
                     WaitCatalogPublication = [bool]($Warm -and $mode -eq 'cold')
                 }

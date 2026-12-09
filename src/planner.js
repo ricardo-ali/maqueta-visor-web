@@ -3,6 +3,13 @@ function createLoadingSimulation() {
     const maxCandidates = 6000;
     const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
+    function overlapsClip(bounds, axis, clip, at=0, margin=0) {
+        const vertical=3-axis;
+        return bounds[at]<=clip[3]+margin && bounds[at+3]>=clip[0]-margin &&
+            bounds[at+axis]<=clip[4]+margin && bounds[at+axis+3]>=clip[1]-margin &&
+            bounds[at+vertical]<=clip[5]+margin && bounds[at+vertical+3]>=clip[2]-margin;
+    }
+
     function representativeFrame(catalog, requestedAxis) {
         const samples = [[], [], []];
         const count = Math.min(catalog.count, 4096);
@@ -79,15 +86,16 @@ function createLoadingSimulation() {
     }
 
     function projectPerspective(camera) {
-        const { origin, right, up, forward, far, horizontal, vertical, focal, parallel } = camera.frustum;
+        const { origin, right, up, forward, far, horizontal, vertical, focal, parallel, sweep } = camera.frustum;
         const [fx, fy, fz] = forward;
         const depthExtent = forward.map(Math.abs), rightExtent = right.map(Math.abs), upExtent = up.map(Math.abs);
         const planes = [];
         // Keep a margin around the image for small mouse and wheel movements.
-        for (const [axis, slope] of [[right, parallel?0:horizontal * 1.13], [up, parallel?0:vertical * 1.13]]) {
+        const padding=sweep?1.001:1.13;
+        for (const [axis, slope] of [[right, parallel?0:horizontal*padding], [up, parallel?0:vertical*padding]]) {
             for (const sign of [-1, 1]) {
                 const normal = forward.map((v, i) => slope * v + sign * axis[i]);
-                planes.push(...normal, ...normal.map(Math.abs));
+                planes.push(...normal, ...normal.map(Math.abs), Math.hypot(...normal));
             }
         }
         return (x0, y0, z0, x1, y1, z1, output) => {
@@ -95,24 +103,36 @@ function createLoadingSimulation() {
             const a = (x1 - x0) * .5, b = (y1 - y0) * .5, c = (z1 - z0) * .5;
             const extent = a * depthExtent[0] + b * depthExtent[1] + c * depthExtent[2];
             const depth = x * fx + y * fy + z * fz;
-            if (depth + extent <= 0 || depth - extent > far) return false;
-            for (let i = 0; i < planes.length; i += 6) {
+            const radius = sweep ? Math.hypot(a,b,c) : 0;
+            const distance = sweep ? Math.hypot(x,y,z) : 0;
+            const motion = sweep ? sweep.travel+sweep.rotation*(distance+radius) : 0;
+            if (depth + extent + motion <= 0 || depth - extent - motion > far) return false;
+            for (let i = 0; i < planes.length; i += 7) {
                 if (x * planes[i] + y * planes[i + 1] + z * planes[i + 2] +
-                    a * planes[i + 3] + b * planes[i + 4] + c * planes[i + 5] + (parallel?parallel[i<12?0:1]*1.13:0) < 0) return false;
+                    a * planes[i + 3] + b * planes[i + 4] + c * planes[i + 5] +
+                    (parallel?parallel[i<14?0:1]*padding:0) + motion*planes[i+6] < 0) return false;
             }
             if (output) {
                 const sampleDepth = Math.max(.03, depth - extent * .5, extent * .25);
                 output.scale = parallel?camera.width/(parallel[0]*2):focal / sampleDepth;
                 output.px = Math.min(camera.width, 2 * (a * rightExtent[0] + b * rightExtent[1] + c * rightExtent[2]) * output.scale);
                 output.py = Math.min(camera.height, 2 * (a * upExtent[0] + b * upExtent[1] + c * upExtent[2]) * output.scale);
+                if(sweep){
+                    const closest=Math.max(.001,depth-motion-radius);
+                    output.limitSize=2*radius*(parallel?sweep.parallelScale:focal/closest);
+                    output.scale=parallel?sweep.parallelScale:focal/Math.max(.03,depth-motion-extent*.5,extent*.25);
+                    output.nearDistance=distance-radius-sweep.travel;
+                }
             }
             return true;
         };
     }
 
+    const nearDetailRadius=30;
+
     // Both policies see the same bounded cohort. The cell AABBs include the
     // full extents of their members, including objects crossing cell borders.
-    function visible(projection, camera, minimumPixels, limit = maxCandidates, allow, clip, favorBackground = false) {
+    function visible(projection, camera, minimumPixels, limit = maxCandidates, allow, clip, favorBackground = false, curveDetail) {
         const { catalog, axis, boxes, heights, offsets, ids } = projection;
         const { x, y, span, width, height } = camera;
         const scale = width / span;
@@ -123,12 +143,16 @@ function createLoadingSimulation() {
         let examined = 0;
         const items = [];
         const project = camera.frustum && projectPerspective(camera);
+        const eye=curveDetail&&minimumPixels>curveDetail.minimum?camera.frustum?.origin:null;
+        const sweep = camera.videoFrusta?.map(frustum=>projectPerspective({...camera,frustum}));
+        const sample = sweep && {};
         const screen = { px: 0, py: 0 };
         const vertical = 3 - axis;
         const worse = (a, b) => a.weight < b.weight || (a.weight === b.weight && a.id > b.id);
 
         function offer(item) {
-            if (items.length < limit) {
+            if (limit===Infinity) items.push(item);
+            else if (items.length < limit) {
                 let i = items.length;
                 items.push(item);
                 while (i > 0) {
@@ -152,7 +176,8 @@ function createLoadingSimulation() {
         for (let cell = 0; cell + 1 < offsets.length; cell++) {
             const p = cell * 4;
             if (offsets[cell] === offsets[cell + 1]) continue;
-            if (project ? !project(boxes[p], boxes[p + 1], heights[cell * 2], boxes[p + 2], boxes[p + 3], heights[cell * 2 + 1]) :
+            const cellSweeps=sweep?.filter(test=>test(boxes[p],boxes[p+1],heights[cell*2],boxes[p+2],boxes[p+3],heights[cell*2+1]));
+            if (cellSweeps ? !cellSweeps.length : project ? !project(boxes[p], boxes[p + 1], heights[cell * 2], boxes[p + 2], boxes[p + 3], heights[cell * 2 + 1]) :
                 boxes[p] > right || boxes[p + 2] < left || boxes[p + 1] > top || boxes[p + 3] < bottom) continue;
             for (let k = offsets[cell]; k < offsets[cell + 1]; k++) {
                 const id = ids[k];
@@ -162,13 +187,33 @@ function createLoadingSimulation() {
                 const b = chunk.bounds;
                 const p = slot * 6;
                 const x0 = b[p], y0 = b[p + axis], x1 = b[p + 3], y1 = b[p + axis + 3];
+                const z0=b[p+vertical],z1=b[p+vertical+3], flags=chunk.flags[slot];
                 examined++;
-                if (clip && (x0 > clip[3] || x1 < clip[0] || y0 > clip[4] || y1 < clip[1] || b[p + vertical] > clip[5] || b[p + vertical + 3] < clip[2])) continue;
-                if (project ? !project(x0, y0, b[p + vertical], x1, y1, b[p + vertical + 3], screen) :
+                if (clip && !overlapsClip(b,axis,clip,p)) continue;
+                let near=false;
+                if(cellSweeps){
+                    screen.px=screen.py=screen.scale=0;
+                    for(const test of cellSweeps){
+                        if(!test(x0,y0,z0,x1,y1,z1,sample))continue;
+                        const cutoff=curveDetail&&(flags&2)&&sample.nearDistance<=curveDetail.radius?Math.min(minimumPixels,curveDetail.minimum):minimumPixels;
+                        if(sample.limitSize<cutoff)continue;
+                        screen.px=Math.max(screen.px,Math.min(width,sample.limitSize),sample.px);
+                        screen.py=Math.max(screen.py,sample.py);
+                        screen.scale=Math.max(screen.scale,sample.scale);near||=sample.nearDistance<=nearDetailRadius;
+                    }
+                    if(!screen.scale)continue;
+                }else if (project ? !project(x0,y0,z0,x1,y1,z1,screen) :
                     x0 > right || x1 < left || y0 > top || y1 < bottom) continue;
                 const px = project ? screen.px : (Math.min(right, x1) - Math.max(left, x0)) * scale;
                 const py = project ? screen.py : (Math.min(top, y1) - Math.max(bottom, y0)) * scale;
-                if (Math.max(px, py) < minimumPixels) continue;
+                const pixels=Math.max(px,py);
+                if(!cellSweeps&&pixels<minimumPixels){
+                    if(!eye||!(flags&2)||pixels<curveDetail.minimum)continue;
+                    const dx=Math.max(0,x0-eye[0],eye[0]-x1),dy=Math.max(0,y0-eye[1],eye[1]-y1),dz=Math.max(0,z0-eye[2],eye[2]-z1);
+                    const distance2=dx*dx+dy*dy+dz*dz;
+                    if(distance2>curveDetail.radius**2)continue;
+                    near=distance2<=nearDetailRadius**2;
+                }
                 eligible++;
                 totalParts += chunk.parts[slot];
                 const areaWeight = Math.log1p(Math.max(px, 1) * Math.max(py, 1));
@@ -177,12 +222,12 @@ function createLoadingSimulation() {
                     (weight === items[0].weight && id >= items[0].id))) continue;
                 const dx = (x0 * 0.5 + x1 * 0.5 - x) * scale / width;
                 const dy = (y0 * 0.5 + y1 * 0.5 - y) * scale / height;
-                offer({ id, x0, y0, x1, y1, weight, pixels: Math.max(px, py), scale: project ? screen.scale : scale, distance: dx * dx + dy * dy,
-                    triangles: chunk.triangles[slot], parts: chunk.parts[slot], flags: chunk.flags[slot] });
+                offer({ id, x0, y0, x1, y1, weight, pixels, scale: project ? screen.scale : scale, distance: dx * dx + dy * dy,
+                    triangles: chunk.triangles[slot], parts: chunk.parts[slot], flags, near });
             }
         }
         // Long rects and broad platforms go under small foreground proxies.
-        items.sort((a, b) => b.weight - a.weight || a.id - b.id);
+        if(limit!==Infinity)items.sort((a, b) => b.weight - a.weight || a.id - b.id);
         return { items, eligible, totalParts, examined };
     }
 
@@ -280,7 +325,7 @@ function createLoadingSimulation() {
         }
         return { coords, ids, types, eligible: view.eligible, parts: view.totalParts, examined: view.examined };
     }
-    return { buildProjection, fitCamera, projectPerspective, visible, sampleRoute, simulate, packView, maxCandidates, nearDetailRadius:30 };
+    return { buildProjection, fitCamera, projectPerspective, visible, overlapsClip, sampleRoute, simulate, packView, maxCandidates, nearDetailRadius };
 }
 
 if (typeof module === "object" && module.exports) module.exports = createLoadingSimulation;

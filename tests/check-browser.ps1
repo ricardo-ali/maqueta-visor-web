@@ -13,21 +13,32 @@
     [switch]$RequireReview,
     [switch]$RequireNativeStyles,
     [string]$StyleWorkbook,
+    [string]$TimelineWorkbook,
     [switch]$RequireAttributeMenu,
     [switch]$RequireMigrationParity,
+    [switch]$RequireSharedCatalog,
     [switch]$RequireCompassAlignment,
     [switch]$RequireWalkRifle,
     [switch]$RequireViewportControls,
     [switch]$RequireContextRecovery,
+    [switch]$RequireExclusions,
+    [switch]$RequireNavigationFixes,
     [switch]$RequireSessionLifetime,
     [switch]$OpeningBenchmark,
+    [switch]$BenchmarkBackground,
     [switch]$BenchmarkAttributes,
+    [switch]$BenchmarkNamedFilter,
+    [string]$NamedFilterSample,
+    [switch]$CaptureNamedFilterSample,
+    [string]$EquipmentName,
     [switch]$BenchmarkDetail,
     [string]$NavigationRoute,
     [switch]$RequireCatalogCache,
     [switch]$WaitCatalogPublication,
     [switch]$RequirePreparedVideo,
     [switch]$BenchmarkHevc,
+    [switch]$RequireSmaa,
+    [switch]$RequireSlowHevc,
     [string]$RefreshFixtureIndex,
     [string]$RefreshFixtureNode,
     [string[]]$EquipmentUid,
@@ -203,7 +214,7 @@ try {
 '@
     $expectedFooter = if($ViewerUrl){ 'addModel' }else{ 'openModelFolder,addModel' }
     if (!$layout.listed -or !$layout.rowsAligned -or $layout.footer -cne $expectedFooter -or
-        $layout.list[0] -ne 'panel' -or $layout.list[1] -ne 'model' -or $layout.list -contains 'models' -or
+        ($layout.list[0..5] -join ',') -cne 'panel,model,zoom,highlight,focus,isolate' -or $layout.list -contains 'models' -or
         !$layout.aligned -or !$layout.arrowAligned -or !$layout.toggles -or ($layout.tabs -join ',') -cne 'Buscar,Atributos,Opciones' -or
         $layout.zoom -ne 6 -or $layout.width -le 500 -or $layout.height -ne 900 -or $layout.right -ge 1440 -or $layout.hasOldUi) {
         throw 'La vista o la barra de iconos no coincide con la interfaz pedida.'
@@ -327,10 +338,12 @@ try {
     }
     $config.fov = 45
     $edited=Join-Path $downloads 'preferencias-editadas.json'
+    $config | Add-Member -NotePropertyName lighting -NotePropertyValue 'flat' -Force
+    $config | Add-Member -NotePropertyName ambient -NotePropertyValue 40 -Force
     [IO.File]::WriteAllText($edited, ($config | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
     Set-Input '#configFile' $edited
-    Wait-Viewer 12 'document.querySelector("#fov").value === "45"' | Out-Null
-    Read-Js 'const fov = document.querySelector("#fov"); fov.value = "60"; fov.dispatchEvent(new Event("change")); document.querySelector("#tabSearch").click()' | Out-Null
+    Wait-Viewer 12 'document.querySelector("#fov").value === "45" && document.querySelector("#lighting").value === "camera" && document.querySelector("#ambient").value === "100"' | Out-Null
+    Read-Js 'for (const [id,value] of [["fov","60"],["ambient","60"]]) { const input=document.getElementById(id); input.value=value; input.dispatchEvent(new Event("change")); } document.querySelector("#tabSearch").click()' | Out-Null
     'PASS exportación e importación de configuracion.json'
 
     $weather = Read-Js @'
@@ -387,6 +400,26 @@ try {
         $parity=Invoke-Cdp 'Runtime.evaluate' @{awaitPromise=$true;returnByValue=$true;expression=@'
 (async()=>{
     const verify=(ok,text)=>{if(!ok)throw Error(text);};
+    const activities=[
+        ["task_code","start_date","end_date","user_field_1","user_field_2"],
+        ["Activity ID","(*)Start","(*)Finish","user_text10","Text 2"],
+        ["A","46023.5","46053.7","  Name "," EQ-01 "],
+        ["B","46023","46053","Name"," "]
+    ];
+    const [activity]=timelineRules(activities);
+    verify(timelineRules(activities).length===1&&activity.field==="Name"&&activity.value==="EQ-01"&&
+        activity.start===Date.UTC(2026,0,1)&&activity.end===Date.UTC(2026,0,31),"Cronograma de Primavera con dos filas de encabezados");
+    const [simple]=timelineRules([["start_date","end_date","user_text10","Text 2"],["2026-01-01","2026-01-31","Name","EQ-01"]]);
+    verify(JSON.stringify(simple)===JSON.stringify(activity),"Cronograma con una sola fila de encabezados");
+    const offered=[...document.querySelector("#lighting").options].map(option=>option.value);
+    verify(offered.join()==="natural,fixed,camera","Opciones de iluminación");
+    const legacy=readTourState(new Map([[1,btoa(JSON.stringify({appearance:{lighting:"flat",ambient:40}}))]])).appearance;
+    verify(legacy.lighting==="camera"&&legacy.ambient===100,"Iluminación de un recorrido Web anterior");
+    const nativeSettings=nativeAppearanceEncode({lighting:"camera",ambient:40}).split("\n");
+    nativeSettings[3]=nativeSettings[3].replace(/^0 1 /,"0 2 ");
+    const nativeLegacy=nativeAppearanceDecode(nativeSettings.join("\n"));
+    verify(nativeLegacy.lighting==="camera"&&nativeLegacy.ambient===100&&
+        nativeAppearanceDecode(nativeAppearanceEncode({lighting:"natural"})).lighting==="fixed","Códigos de iluminación de las vistas originales");
     const labels=measurementLabels([0,0,0],[3,4,12],{measureUnit:"m",measurePrecision:2});
     verify(labels.map(l=>l.text).join("|")==="Distancia 13.00 m|X 3.00 m|Y 4.00 m|Z 12.00 m","Rótulos por componente");
     verify(new Set(labels.map(l=>l.format.background)).size===4&&labels[0].format.color==="#000000","Contraste");
@@ -454,22 +487,22 @@ try {
         elevation[offset(48,20)]>elevation[offset(48,54)],"Altura con escala fija y suelo en cero");
 
     const light=(lighting,ambient,contours=false,lines)=>render("normal",{lighting,ambient,contours},lines);
-    const middle=offset(48,36),dark=light("camera",40),bright=light("camera",80),flat=light("flat",40),fixed=light("fixed",40);
-    verify(dark[middle]<bright[middle]&&bright[middle]<flat[middle]&&flat[middle]===200&&fixed[middle]!==dark[middle],"Luz fija, de cámara, ambiente y sin sombreado");
-    const edges=light("flat",40,true,[{a:[-1,.2,0],b:[1,.2,0],color:[0,255,0],width:3}]);
+    const middle=offset(48,36),dark=light("camera",40),bright=light("camera",80),flat=light("camera",100),fixed=light("fixed",40);
+    verify(dark[middle]<bright[middle]&&bright[middle]<flat[middle]&&flat[middle]===200&&fixed[middle]!==dark[middle],"Luz fija, de cámara y porcentaje de ambiente");
+    const edges=light("camera",100,true,[{a:[-1,.2,0],b:[1,.2,0],color:[0,255,0],width:3}]);
     const hasOutline=(pixels,color)=>pixels.some((v,i)=>i%4===0&&v===color[0]&&pixels[i+1]===color[1]&&pixels[i+2]===color[2]);
     verify(hasOutline(edges,[136,14,14]),"Contorno rojo en el tono de la superficie");
     for(const [surface,outline] of [[[20,200,20],[14,136,14]],[[20,20,200],[14,14,136]]]){
         probe.setStyles(new Map([[0,[...surface.map(value=>value/255),0]]]));
-        verify(hasOutline(light("flat",40,true),outline),"El contorno conserva el tono del estilo");
+        verify(hasOutline(light("camera",100,true),outline),"El contorno conserva el tono del estilo");
     }
     probe.setStyles(new Map());
     probe.setStyles(new Map([[0,[200/255,20/255,20/255,0,1,1,[0,0,1]]]]));
-    const reveal=light("flat",40);
+    const reveal=light("camera",100);
     verify(reveal[offset(37,36)]!==200&&reveal[offset(59,36)]===200,"El frente revela solo la mitad de la superficie");
     probe.setStyles(new Map([[0,[200/255,20/255,20/255,0,1,1,[0,0,1],
         new Map([[7,{center:[0,0,0],angle:Math.PI,u:[1,0,0],v:[0,0,1],t:.5,reverse:false}]])]]]));
-    const angular=light("flat",40);
+    const angular=light("camera",100);
     verify(angular[offset(43,49)]===200&&angular[offset(43,23)]!==200,"El codo usa un frente angular");
     probe.setStyles(new Map());
     verify(edges.some((v,i)=>i%4===1&&v===255&&edges[i-1]===0&&edges[i+1]===0),"La medición conserva su color sobre el contorno");
@@ -497,9 +530,9 @@ try {
     probe.add({vertices:new Float32Array([-.12,1,-.12,.12,1,-.12,0,1,.12]),colors:new Uint8Array([24,240,70,128,24,240,70,128,24,240,70,128]),indices:new Uint32Array([0,1,2]),opaque:0,
         partBounds:new Float32Array([-.12,1,-.12,.12,1,.12]),partEnds:new Uint32Array([3]),objectIds:new Uint32Array([9]),parts:1});
     const ray=viewRay({x:0,y:0,z:0,span:6},{yaw:0,pitch:0},60,{width:96,height:72},48,36);
-    const hiddenSmall=render("normal",{lighting:"flat",transparency:true,minimumPixels:20});
+    const hiddenSmall=render("normal",{lighting:"camera",ambient:100,transparency:true,minimumPixels:20});
     verify(probe.trace(ray,false).id===0&&hiddenSmall[middle]===200,"La pieza pequeña queda fuera del dibujo y del clic");
-    const visibleSmall=render("normal",{lighting:"flat",transparency:true,minimumPixels:0});
+    const visibleSmall=render("normal",{lighting:"camera",ambient:100,transparency:true,minimumPixels:0});
     const front=probe.trace(ray,false), behind=probe.trace(ray,true);
     verify(front.id===9&&visibleSmall[middle]<200&&Math.abs(ray.origin[1]+front.distance*ray.direction[1]-1)<1e-6,"Punto exacto sobre la superficie visible");
     verify(behind.id===0&&Math.abs(ray.origin[1]+behind.distance*ray.direction[1])<1e-6,"La superficie transparente oculta se ignora");
@@ -511,11 +544,163 @@ try {
         partBounds:Float32Array.of(-2,1,-2,2,1,2,-2,0,-2,2,0,2),objectIds:Uint32Array.of(0,1),parts:2});
     layered.publish();
     layered.draw({x:0,y:0,z:0,span:6}, {yaw:0,pitch:0},{width:96,height:72,ratio:1},
-        {...defaultWebPreferences,textureMode:"normal",lighting:"flat",ground:false,transparency:true,minimumPixels:0},0,Infinity,100,null,true);
+        {...defaultWebPreferences,textureMode:"normal",lighting:"camera",ambient:100,ground:false,transparency:true,minimumPixels:0},0,Infinity,100,null,true);
     context.drawImage(glass,0,0);
     const pixel=context.getImageData(48,36,1,1).data;
     verify(pixel[0]>pixel[2],"Transparencias intercaladas en un mismo lote");
     layered.clear();
+    const smallTriangle={vertices:Float32Array.of(-.12,1,-.12,.12,1,-.12,0,1,.12),
+        colors:Uint8Array.of(32,220,50,255,32,220,50,255,32,220,50,255),indices:Uint32Array.of(0,1,2),
+        opaque:3,partBounds:Float32Array.of(-.12,1,-.12,.12,1,.12),partEnds:Uint32Array.of(3),objectIds:Uint32Array.of(12)};
+    for(const variant of [{procedural:true},{objectBounds:Float32Array.of(-2,0,-2,2,2,2)}]){
+        layered.begin([0,0,0]);layered.add({...smallTriangle,...variant});layered.publish();
+        layered.draw({x:0,y:0,z:0,span:6},{yaw:0,pitch:0},{width:96,height:72,ratio:1},
+            {...defaultWebPreferences,background:"light",lighting:"camera",ambient:100,ground:false,transparency:false,minimumPixels:20},0,Infinity,100,null,true);
+        context.drawImage(glass,0,0);
+        const fitting=context.getImageData(48,36,1,1).data;
+        verify(fitting[1]>170&&fitting[0]<100&&layered.trace(ray,false).id===12,
+            "Se dibuja y se puede seleccionar el fitting cercano o la parte de un objeto mayor");
+        layered.clear();
+    }
+    layered.begin([0,0,0]);
+    for(const [id,y,red,green] of [[20,-10,220,25],[21,-9.9996,25,220]]){
+        layered.add({vertices:Float32Array.of(-3,y,-3,3,y,-3,0,y,3),
+            colors:Uint8Array.of(red,green,25,255,red,green,25,255,red,green,25,255),
+            indices:Uint32Array.of(0,1,2),opaque:3,partBounds:Float32Array.of(-3,y,-3,3,y,3),
+            partEnds:Uint32Array.of(3),objectIds:Uint32Array.of(id)});
+    }
+    layered.publish();
+    const distantCamera={x:0,y:0,z:0,span:30}, across={yaw:0,pitch:0}, dimensions={width:96,height:72,ratio:1};
+    layered.draw(distantCamera,across,dimensions,{...defaultWebPreferences,ground:false,lighting:"camera",ambient:100,minimumPixels:0},0,.3,1000,null,true);
+    context.drawImage(glass,0,0);
+    verify(context.getImageData(48,36,1,1).data[1]>160&&layered.trace(viewRay(distantCamera,across,60,dimensions,48,36),true).id===21,
+        "La GPU y la selección distinguen dos superficies separadas por cuatro décimas de milímetro");
+    layered.clear();
+
+    const floorCamera={x:0,y:0,z:1.8,span:8}, floorOptions={...defaultWebPreferences,
+        background:"sky",ground:false,groundColor:"#6000ff",textureMode:"normal",lighting:"fixed",ambient:82,minimumPixels:0};
+    const floorPositions=Float32Array.of(-120,-120,0,120,-120,0,120,10,0,-120,10,0);
+    const floorBounds=Float32Array.of(-120,-120,0,120,10,0);
+    const depthDraw=(options,camera=floorCamera)=>{
+        layered.draw(camera,across,dimensions,options,0,Infinity,250,null,true);
+        context.drawImage(glass,0,0);
+        return [context.getImageData(48,65,1,1).data,context.getImageData(48,39,1,1).data];
+    };
+    layered.begin([0,0,0]);
+    layered.add({vertices:floorPositions,indices:Uint32Array.of(0,1,2,0,2,3),
+        colors:Uint8Array.of(96,0,255,255,96,0,255,255,96,0,255,255,96,0,255,255),
+        opaque:6,partEnds:Uint32Array.of(6),partBounds:floorBounds,objectIds:Uint32Array.of(0),parts:1,bounds:floorBounds});
+    layered.publish();
+    const [floorNear,floorFar]=depthDraw(floorOptions);
+    verify(floorNear[2]-floorFar[2]>=18&&floorFar[1]===0&&
+        Math.abs(floorNear[0]/floorNear[2]-floorFar[0]/floorFar[2])<.012,
+        "El plano tiene profundidad con el mismo matiz");
+    const [unlitNear,unlitFar]=depthDraw({...floorOptions,ambient:100});
+    verify(unlitNear[2]===255&&unlitFar[2]===255,"Con luz ambiente al máximo se conserva el color uniforme");
+    const [heightNear,heightFar]=depthDraw({...floorOptions,textureMode:"height"});
+    verify(heightNear.every((v,i)=>v===heightFar[i]),"Alturas iguales conservan exactamente el mismo color");
+    layered.clear();
+    const [groundNear,groundFar]=depthDraw({...floorOptions,ground:true});
+    verify(groundNear[2]-groundFar[2]>=18&&groundFar[1]===0,
+        "El suelo infinito muestra el mismo efecto de perspectiva");
+
+    const shadowCamera={x:0,y:0,z:2.4,span:8}, shadowView={yaw:0,pitch:.18};
+    const shadowSize={width:320,height:240,ratio:1};
+    const shadowOptions={...defaultWebPreferences,background:"sky",ground:false,textureMode:"normal",
+        lighting:"fixed",ambient:80,minimumPixels:0,contactShadows:true};
+    const bottomY=-2, side=.5;
+    function plate(x0,x1) {
+        const b=Float32Array.of(x0,-15,0,x1,10,0);
+        return {vertices:Float32Array.of(x0,-15,0,x1,-15,0,x1,10,0,x0,10,0),
+            indices:Uint32Array.of(0,1,2,0,2,3),colors:Uint8Array.of(220,210,190,255,220,210,190,255,220,210,190,255,220,210,190,255),
+            opaque:6,partEnds:Uint32Array.of(6),partBounds:b,objectIds:Uint32Array.of(10),parts:1,bounds:b};
+    }
+    function stand(z=0) {
+        const x0=-side,x1=side,y0=bottomY-side,y1=bottomY+side,t=z+1.75;
+        const b=Float32Array.of(x0,y0,z,x1,y1,t);
+        return {vertices:Float32Array.of(x0,y0,z,x1,y0,z,x1,y1,z,x0,y1,z,x0,y0,t,x1,y0,t,x1,y1,t,x0,y1,t),
+            indices:Uint32Array.of(0,1,2,0,2,3,4,5,6,4,6,7,0,1,5,0,5,4,1,2,6,1,6,5,2,3,7,2,7,6,3,0,4,3,4,7),
+            colors:Uint8Array.from({length:32},(_,i)=>[80,100,125,255][i%4]),
+            opaque:36,partEnds:Uint32Array.of(36),partBounds:b,objectIds:Uint32Array.of(2),parts:1,bounds:b};
+    }
+    const shadowCanvas=document.createElement("canvas"), shadows=createMeshRenderer(shadowCanvas,()=>{},()=>{});
+    const shadowCapture=document.createElement("canvas");shadowCapture.width=320;shadowCapture.height=240;
+    const shadowPixels=shadowCapture.getContext("2d");
+    function drawShadows(on=true,extra={},camera=shadowCamera) {
+        shadows.draw(camera,shadowView,shadowSize,{...shadowOptions,contactShadows:on,...extra},0,Infinity,90,null,true);
+    }
+    function shadowPixel(camera=shadowCamera,xWorld=.64) {
+        const a=cameraAxes(shadowView), d=cameraDistance(camera,60,320,240);
+        const p=[xWorld, bottomY, 0].map((v,i)=>v-[camera.x,camera.y,camera.z][i]);
+        const spread=camera.parallel?camera.span*240/640:(d-viewDot(p,a.eye))*Math.tan(Math.PI/6);
+        const x=Math.round(160+viewDot(p,a.right)*120/spread), y=Math.round(120-viewDot(p,a.up)*120/spread);
+        shadowPixels.drawImage(shadowCanvas,0,0);
+        return shadowPixels.getImageData(x,y,1,1).data[0];
+    }
+    const waitShadows=async count=>{
+        for(let i=0;i<15;i++){
+            await new Promise(resolve=>setTimeout(resolve,20));
+            const stats=shadows.timings().contactShadows;
+            if(stats?.count===count&&stats.preparationMs>0)return;
+        }
+        throw Error("Cantidad de sombras incorrecta: "+JSON.stringify(shadows.timings().contactShadows));
+    };
+    shadows.begin([0,0,0]);shadows.add(plate(-12,12));shadows.add(stand());shadows.publish();
+    drawShadows(false);
+    const clearFoot=shadowPixel();
+    drawShadows();await waitShadows(1);drawShadows();
+    verify(clearFoot-shadowPixel()>=18,"El apoyo dibuja una sombra visible sobre el plano: "+clearFoot+" → "+shadowPixel());
+    shadows.visibility(new Set([2]),null);drawShadows();await waitShadows(0);
+    verify(shadowPixel()===clearFoot,"Al ocultar el apoyo desaparece su sombra");
+    shadows.visibility(new Set(),null);
+    for (const camera of [shadowCamera,{...shadowCamera,parallel:true}]) {
+        drawShadows(false,{ambient:100},camera);
+        const fullAmbient=shadowPixel(camera);
+        drawShadows(true,{ambient:100},camera);await waitShadows(1);
+        drawShadows(true,{ambient:100},camera);
+        verify(fullAmbient-shadowPixel(camera)>=15,"Sombra visible con luz ambiente al máximo y en ortográfica");
+    }
+    shadows.clear();shadows.begin([0,0,0]);shadows.add(plate(-12,.71));shadows.add(stand());shadows.publish();
+    drawShadows(false);
+    const beforeEdge=[shadowPixel(shadowCamera,-.64),shadowPixel(shadowCamera,.85)];
+    drawShadows();await waitShadows(1);drawShadows();
+    verify(beforeEdge[0]-shadowPixel(shadowCamera,-.64)>=10&&beforeEdge[1]===shadowPixel(shadowCamera,.85)&&
+        shadows.timings().contactShadows.checks.partial===1,"La sombra se conserva solo sobre la parte verificada del piso");
+    shadows.clear();shadows.begin([0,0,0]);shadows.add(plate(-12,12));shadows.add(stand(.35));shadows.publish();
+    drawShadows();await new Promise(resolve=>setTimeout(resolve,65));
+    verify(shadows.timings().contactShadows.count===0,"Una pieza suspendida no proyecta sombra de contacto");
+    const dense=plate(-12,12), denseFaces=new Uint16Array(36_006);
+    denseFaces.set(dense.indices);
+    for(let i=6;i<denseFaces.length;i+=3)denseFaces.set([4,5,6],i);
+    dense.vertices=Float32Array.of(...dense.vertices,10,8,0,11,8,0,10,9,0);
+    dense.colors=Uint8Array.of(...dense.colors,220,210,190,255,220,210,190,255,220,210,190,255);
+    dense.indices=denseFaces;dense.opaque=denseFaces.length;dense.partEnds=Uint32Array.of(denseFaces.length);
+    shadows.clear();shadows.begin([0,0,0]);shadows.add(dense);shadows.add(stand());shadows.publish();
+    drawShadows();await waitShadows(1);drawShadows();
+    const bufferGl=document.createElement("canvas").getContext("webgl2");
+    const pool=createGpuBufferPool(bufferGl), target=bufferGl.ARRAY_BUFFER;
+    const firstAllocation=pool.upload(target,Uint8Array.of(1,2,3,4));
+    const retainedAllocation=pool.upload(target,Uint8Array.of(5,6,7,8));
+    pool.release(firstAllocation);
+    const reusedAllocation=pool.upload(target,Uint8Array.of(9,10,11,12));
+    const actualBytes=new Uint8Array(4);
+    bufferGl.bindBuffer(target,retainedAllocation.buffer);
+    bufferGl.getBufferSubData(target,retainedAllocation.offset,actualBytes);
+    verify(reusedAllocation.offset===firstAllocation.offset&&actualBytes.join()==="5,6,7,8",
+        "Reutilizar una región conserva el contenido de la región vecina");
+    pool.release(reusedAllocation);pool.release(retainedAllocation);pool.clear();
+    bufferGl.getExtension("WEBGL_lose_context")?.loseContext();
+    const indexWorker=createTriangleIndex(), denseRay={...dense,resource:{}};
+    for(let i=0;i<3;i++)indexWorker.lookup(denseRay,0,0,denseFaces.length);
+    for(let i=0;i<24&&!indexWorker.status().indexes;i++)await new Promise(resolve=>setTimeout(resolve,25));
+    verify(indexWorker.status().indexes===1&&indexWorker.lookup(denseRay,0,0,denseFaces.length),
+        "El índice de triángulos se prepara en un worker");
+    indexWorker.clear();
+    verify(clearFoot-shadowPixel()>=5&&shadows.timings().contactShadows.checks.indexes===1,
+        "El índice local conserva sombras sobre una plataforma densa");
+    shadows.clear();shadows.begin([0,0,0]);shadows.add(stand());shadows.publish();
+    drawShadows(true,{ground:true});await waitShadows(1);
+    shadows.clear();
     const testsCanvas=document.createElement("canvas"), occlusion=createMeshRenderer(testsCanvas,()=>{},()=>{});
     occlusion.begin([0,0,0]);
     const opaqueBatches=new Uint32Array(18_000);
@@ -527,7 +712,7 @@ try {
     }
     occlusion.publish();
     const place={x:0,y:0,z:0,span:6}, sizeProbe={width:96,height:72,ratio:1},
-        probeOptions={...defaultWebPreferences,ground:false,lighting:"flat",minimumPixels:0,probeOcclusion:true};
+        probeOptions={...defaultWebPreferences,ground:false,lighting:"camera",ambient:100,minimumPixels:0,probeOcclusion:true};
     occlusion.draw(place,{yaw:0,pitch:0},sizeProbe,probeOptions,0,Infinity,100,null,true);
     for(let i=0;i<12&&!occlusion.coverage().occludedBatches;i++)await new Promise(resolve=>setTimeout(resolve,35));
     verify(occlusion.coverage().occludedBatches>=2,"Oclusión conservadora de dos lotes detrás de una superficie opaca");
@@ -537,16 +722,179 @@ try {
     const input=document.querySelector("#minimumPixels");input.value="37";input.dispatchEvent(new Event("change"));
     verify(JSON.parse(localStorage.getItem("planta-minima-web.v1")).minimumPixels===37,"Guardar el umbral editable");
     input.value="20";input.dispatchEvent(new Event("change"));
+    const collisions=document.querySelector("#avoidCollisions");
+    verify(!collisions.checked,"Colisiones optativas");
+    collisions.click();
+    verify(JSON.parse(localStorage.getItem("planta-minima-web.v1")).avoidCollisions,"Preferencia de colisiones persistente");
+    collisions.click();
 
     probe.select(new Set([0]));
     probe.emphasize(true);
-    const highlighted=render("normal",{lighting:"flat",minimumPixels:0,transparency:false});
+    const highlighted=render("normal",{lighting:"camera",ambient:100,minimumPixels:0,transparency:false});
     verify(highlighted[middle]===200,"Resaltar conserva opaca la selección");
     probe.select(new Set([99]));
-    const ghosted=render("normal",{lighting:"flat",background:"light",minimumPixels:0,transparency:false});
+    const ghosted=render("normal",{lighting:"camera",ambient:100,background:"light",minimumPixels:0,transparency:false});
     verify(ghosted[middle]>=207&&ghosted[middle]<=212,"El gris de Resaltar se mezcla al 40% de opacidad");
     probe.emphasize(false);
-    verify(render("normal",{lighting:"flat",minimumPixels:0,transparency:false})[middle]===200,"Resaltar restaura la opacidad normal");
+    verify(render("normal",{lighting:"camera",ambient:100,minimumPixels:0,transparency:false})[middle]===200,"Resaltar restaura la opacidad normal");
+    const motion=reviewVisibilityChanges({hidden:[]},{hidden:[0]});
+    const fadeOptions={lighting:"camera",ambient:100,background:"light",minimumPixels:0,transparency:false};
+    const beforeFade=render("normal",fadeOptions)[middle];
+    probe.visibilityTransition(motion,.5);
+    const duringFade=render("normal",fadeOptions)[middle];
+    probe.visibilityTransition(motion,1);
+    const afterFade=render("normal",fadeOptions)[middle];
+    probe.visibilityTransition(null);
+    verify(beforeFade<duringFade&&duringFade<afterFade,"La visibilidad cambia gradualmente sin reconstruir la geometría");
+    const oldLines={measures:[{a:[0,0,0],b:[1,0,0]}]}, newLines={measures:[{a:[0,0,0],b:[2,0,0]}]};
+    const fadingLines=reviewLineTransition(oldLines,newLines)(.25);
+    verify(fadingLines.some(line=>line.alpha===.75)&&fadingLines.some(line=>line.alpha===.25),"Las mediciones salientes y entrantes se funden mientras se mueve la cámara");
+    {
+    const core=createModelCore();
+    const concat=(...chunks)=>Uint8Array.from(chunks.flatMap(chunk=>Array.from(chunk)));
+    const varint=value=>{
+        const bytes=[];
+        for(;value>=128;value>>>=7)bytes.push((value&127)|128);
+        return [...bytes,value];
+    };
+    const field=(tag,bytes)=>concat(varint(tag),varint(bytes.length),bytes);
+    const double=(id,value)=>{
+        const bytes=new Uint8Array(8);new DataView(bytes.buffer).setFloat64(0,value,true);
+        return concat(varint(id*8+1),bytes);
+    };
+    const point=(...p)=>concat(...p.map((v,i)=>double(i+1,v)));
+    const framed=bytes=>{
+        const descriptor=Uint8Array.of(0x74,0x40), word=n=>{
+            const data=new Uint8Array(4);new DataView(data.buffer).setUint32(0,n,true);return data;
+        };
+        const checksum=core.checksum(bytes);
+        return new Blob([Uint8Array.of(4,34,77,24,...descriptor,(core.checksum(descriptor)>>>8)&255),
+            word(bytes.length+0x80000000),bytes,word(checksum),word(0),word(checksum)]);
+    };
+    {
+        const uid=n=>field(10,Uint8Array.of(9,n,0,0,0,0,0,0,0));
+        const meshObject=(n,node,min,size)=>field(26,concat(uid(n),field(18,concat(
+            field(18,concat(field(10,point(...min)),field(18,point(...size)))),
+            field(34,[8,120,16,125,24,126,32,255,1]),field(162,field(82,[8,2,16,node]))))));
+        const file=framed(concat(meshObject(1,41,[-4,8,-4],[8,0,8]),meshObject(2,42,[-.2,12,-.2],[.4,0,.4])));
+        const meshNode=(id,y,half)=>{
+            const words=Uint32Array.of(3,1,20,0,id,0,0,0,3,28,6,0,1,2,0,2,3,2,100,4);
+            const p=Float64Array.of(-half,-half,y,half,-half,y,half,half,y,-half,half,y);
+            return framed(concat(new Uint8Array(words.buffer),new Uint8Array(p.buffer)));
+        };
+        const files=new Map([["lod0nodes/41.bytes",meshNode(1,8,4)],["lod0nodes/42.bytes",meshNode(2,12,.2)]]);
+        const url=URL.createObjectURL(new Blob([viewerWorkerSource()],{type:"text/javascript"}));
+        const reader=new Worker(url);URL.revokeObjectURL(url);
+        try{
+            const view={width:160,height:120},angles={yaw:Math.PI,pitch:0};
+            const reads=[];
+            let pending;
+            reader.onmessage=({data})=>{
+                if(data.type==="node-file"){
+                    reads.push(data.path);
+                    reader.postMessage({type:"node-response",request:data.request,file:files.get(data.path)});
+                }else if(data.type==="error")pending?.reject(Error(data.message));
+                else if(data.type==="scene-start"){pending.origin=data.origin;pending.batches=[];}
+                else if(data.type==="scene-batch")pending.batches.push(data.batchId);
+                else if(data.type===pending?.end)pending.resolve({data,origin:pending.origin,batches:pending.batches});
+            };
+            reader.onerror=event=>pending?.reject(Error(event.message));
+            const send=(data,end)=>new Promise((resolve,reject)=>{pending={resolve,reject,end};reader.postMessage(data);});
+            const {data:model}=await send({type:"open",file,retainGeometry:true,...view,pixels:0,quiet:true},"ready");
+            const scene=(request,depth,residency)=> {
+                const camera={...view,x:0,y:14,z:0,span:2*depth*view.width/view.height*Math.tan(Math.PI/6)};
+                return send({type:"scene",request,progressive:true,occlusion:true,workers:1,pixels:0,minimumPixels:0,residency,
+                    camera:{...camera,frustum:sceneFrustum(camera,angles,view,60,model.frame)}},"scene-end");
+            };
+            reader.postMessage({type:"visibility",hidden:[],isolated:[0]});
+            const facade=await scene(1,14);
+            reader.postMessage({type:"visibility",hidden:[],isolated:null});
+            const residency={origin:facade.origin,batches:facade.batches};
+            const outside=await scene(2,14,residency);
+            verify(outside.data.occludedParts===1&&!reads.includes("lod0nodes/42.bytes"),"El lector difiere el archivo del equipo completamente tapado");
+            const inside=await scene(3,5,residency);
+            verify(reads.includes("lod0nodes/42.bytes")&&inside.data.parts===2,"El lector incorpora el equipo al entrar en el recinto");
+        }finally{reader.terminate();}
+    }
+    const pipeUid=field(10,Uint8Array.of(9,1,0,0,0,0,0,0,0));
+    const pipeParts=[[-1,.8,[230,25,25]],[1.2,.12,[25,220,25]]];
+    const indexParts=pipeParts.map(([x,r,color],i)=>field(18,concat([8,i],
+        field(18,concat(field(10,point(x-r,0,-r)),field(18,point(r*2,2,r*2)))),
+        field(34,concat(...[...color,255].map((v,i)=>concat(varint(8*(i+1)),varint(v))))),
+        field(170,concat(field(82,[8,128,1]),[88,7])))));
+    const indexFile=framed(field(26,concat(pipeUid,...indexParts)));
+    const cylinders=framed(concat(...pipeParts.map(([x,r],i)=>field(10,concat(pipeUid,[16,i],field(26,
+        concat(field(18,point(0,0,Math.PI/2)),field(26,point(x,0,0)),field(258,concat(double(111,r*2),double(112,2))))))))));
+    const videoViewport={width:160,height:120};
+    const firstView={camera:{...videoViewport,x:-40,y:0,z:0,span:7},angles:{yaw:0,pitch:0},hold:.2,transition:1,
+        appearance:{fov:60,background:"light",ground:false,lighting:"camera",ambient:100,minimumPixels:25}};
+    const lastView={...firstView,camera:{...firstView.camera,x:40},transition:0};
+    const pipeBounds=[-1.8,0,-.8,1.32,2,.8], loadPlan=createLoadingSimulation();
+    const endpoints=[firstView,lastView].flatMap(v=>videoSceneFrusta(v,null,videoViewport,[-2,-2,2,2]));
+    verify(endpoints.every(frustum=>!loadPlan.projectPerspective({...videoViewport,frustum})(...pipeBounds)),"La tubería queda fuera de las vistas guardadas");
+    const decoded=await core.readModel(indexFile.stream(),{retainGeometry:true});
+    const pipeModel=loadPlan.buildProjection(decoded.catalog);
+    const meshTools=createMeshReader(core,loadPlan,createGeometryRays());
+    const procedure=createProceduralReader(core,meshTools,createGeometryRays());
+    const frusta=videoSceneFrusta(firstView,lastView,videoViewport,pipeModel.frame);
+    const planned=meshTools.plan(pipeModel,{...firstView.camera,frustum:frusta[0],videoFrusta:frusta},0);
+    verify(planned.groups[0].parts.size===2,"El plan conserva ambos tramos del mismo objeto");
+    const packed=procedure.pack(await procedure.readNode(cylinders),planned.groups[0],planned);
+    verify(packed.parts===2,`Reconstrucción de ambos cilindros (${packed.parts}, ${packed.lastError}, ${packed.rejectedPart})`);
+    let videoStats, reads=0, video;
+    const address=URL.createObjectURL(new Blob([viewerWorkerSource()],{type:"text/javascript"}));
+    const shared=new Worker(address);URL.revokeObjectURL(address);
+    try{
+        await new Promise((resolve,reject)=>{
+            shared.onerror=reject;
+            shared.onmessage=({data})=>{
+                if(data.type==="ready")resolve();
+                if(data.type==="error")reject(Error(data.message));
+                if(data.type==="node-file"){
+                    reads++;
+                    shared.postMessage({type:"node-response",request:data.request,
+                        file:data.path==="proceduralnodes/7.bytes"?cylinders:null,error:"Nodo procedural inesperado"});
+                }
+            };
+            shared.postMessage({type:"open",file:indexFile,retainGeometry:true,...videoViewport,pixels:5,quiet:true});
+        });
+        // Isolation in the interactive scene must not constrain a saved video view.
+        shared.postMessage({type:"visibility",hidden:[],isolated:[]});
+        for(let i=0;i<2;i++){
+            const {port1,port2}=new MessageChannel();
+            shared.postMessage({type:"video-session"},[port2]);
+            try{
+                video=await recordReviewVideo({views:[firstView,lastView],options:{w:160,h:120,fps:10,format:"avi"},
+                    signal:new AbortController().signal,progress:info=>{if(info.scenePreparations)videoStats=info;},file:indexFile,source:{},reader:port1});
+            }finally{port1.close();shared.postMessage({type:"video-close"});}
+        }
+        const resumed=await new Promise((resolve,reject)=>{
+            shared.addEventListener("message",({data})=>{
+                if(data.type==="scene-end"&&data.request===700)resolve(data);
+                if(data.type==="error")reject(Error(data.message));
+            });
+            const center=interpolateReview(firstView,lastView,.5);
+            const frustum=sceneFrustum(center.camera,center.angles,videoViewport,60,pipeModel.frame);
+            shared.postMessage({type:"visibility",hidden:[],isolated:null});
+            shared.postMessage({type:"scene",request:700,camera:{...center.camera,frustum},pixels:5,workers:2});
+        });
+        verify(resumed.parts===2&&resumed.errors===0,"La navegación retoma la carga con el mismo lector tras exportar");
+    }finally{shared.terminate();}
+    const avi=new Uint8Array(await video.arrayBuffer()), data=new DataView(avi.buffer), stride=160*3;
+    let frames=12;
+    while(String.fromCharCode(...avi.subarray(frames,frames+4))!=="movi"){
+        verify(frames+8<avi.length,"Bloque de fotogramas AVI presente");frames+=8+data.getUint32(frames+4,true);
+        if(String.fromCharCode(...avi.subarray(frames,frames+4))==="LIST")frames+=8;
+    }
+    const frameSize=stride*120, at=frames+4+7*(frameSize+8)+8;
+    let red=0,green=0;
+    for(let i=at;i<at+frameSize;i+=3){
+        if(avi[i+2]>160&&avi[i+1]<50)red++;
+        if(avi[i+1]>160&&avi[i+2]<50)green++;
+    }
+    verify(reads===1&&videoStats.sharedReader&&videoStats.sceneOmissions===0&&red>150&&green>5,
+        `El fotograma intermedio contiene los dos tramos procedurales (${reads} lecturas, ${videoStats.sceneOmissions} omisiones, ${red}/${green} píxeles)`);
+    }
     const ortho={x:0,y:0,z:0,span:6,parallel:true}, direction={yaw:0,pitch:0}, size={width:96,height:72};
     const left=viewRay(ortho,direction,60,size,12,36), right=viewRay(ortho,direction,60,size,84,36);
     verify(left.direction.every((v,i)=>v===right.direction[i])&&left.origin[0]!==right.origin[0],"Los rayos ortográficos son paralelos");
@@ -582,6 +930,7 @@ try {
         if(data.type==="open"){postMessage({type:"ready",frame:[-3,-3,3,3],ground:0});return;}
         if(data.type!=="scene")return;
         postMessage({type:"scene-start",origin:[0,0,0]});
+        if(data.clip){postMessage({type:"scene-end",parts:0,errors:0});return;}
         postMessage({type:"scene-batch",batch:{vertices:Float32Array.of(-2,0,-2,2,0,-2,0,0,2),
             colors:Uint8Array.of(230,18,20,255,230,18,20,255,230,18,20,255),indices:Uint32Array.of(0,1,2),
             opaque:3,partBounds:Float32Array.of(-2,0,-2,2,0,2),partEnds:Uint32Array.of(3),objectIds:Uint32Array.of(1),partIds:Uint32Array.of(1)}});
@@ -589,8 +938,20 @@ try {
     }`;
     const longVideo=await recordReviewVideo({views:sequence,options:{w:96,h:72,fps:10,format:"webm",quality:"fast"},
         signal:new AbortController().signal,progress:value=>segments.push(value),file:{},source:{},workerSource:videoWorker});
-    verify(longVideo.size>100&&segments.filter(value=>typeof value==="string"&&value.startsWith("Preparando vistas")).length===2&&
-        segments.at(-1).frame===11&&segments.at(-1).preparationMs>0,"Exportación de seis vistas en dos tramos con tiempos por etapa");
+    verify(longVideo.size>100&&segments.at(-1).scenePreparations===5&&segments.at(-1).frame===11&&segments.at(-1).preparationMs>0,
+        "Exportación de cinco transiciones, con la llegada ya preparada y tiempos por etapa");
+    const budgetWorker=videoWorker.replace('        postMessage({type:"scene-start",origin:[0,0,0]});',
+        '        if(data.camera.videoFrusta.length>3){postMessage({type:"scene-end",capacityLimited:true});return;}\n'+
+        '        postMessage({type:"scene-start",origin:[0,0,0]});');
+    const budgetReport=[];
+    const splitVideo=await recordReviewVideo({views:[{...template,transition:1},{...template,camera:{...template.camera,x:24}}],
+        options:{w:96,h:72,fps:10,format:"avi"},signal:new AbortController().signal,
+        progress:value=>budgetReport.push(value),file:{},source:{},workerSource:budgetWorker});
+    verify(splitVideo.size>100&&budgetReport.at(-1).scenePreparations>1&&budgetReport.at(-1).frame===12,
+        "La falta de memoria divide la transición y conserva todos sus fotogramas");
+    const emptyCut=await recordReviewVideo({views:[{...template,clip:[8,8,8,9,9,9]}],options:{w:96,h:72,fps:10,format:"webm",quality:"fast"},
+        signal:new AbortController().signal,progress:()=>{},file:{},source:{},workerSource:videoWorker});
+    verify(emptyCut.size>100,"Exportación de una vista recortada sin geometría");
     let mp4;
     const frameCount=18;
     try{mp4=await createMp4Encoder({width:96,height:72,fps:24,frameCount,quality:"fast"});}
@@ -602,6 +963,46 @@ try {
         await new Promise((resolve,reject)=>{video.onloadeddata=resolve;video.onerror=()=>reject(Error("MP4 no legible"));});
         verify(video.videoWidth===96&&Math.abs(video.duration-frameCount/24)<.01,"Decodificación MP4");URL.revokeObjectURL(video.src);
     }finally{mp4.close();}
+    const avi=createUncompressedAvi({width:96,height:72,fps:24,frameCount:2});
+    context.fillStyle="#284664";context.fillRect(0,0,96,72);
+    await avi.encode(blit,0);await avi.encode(blit,1);
+    const aviBytes=new Uint8Array(await avi.finish().arrayBuffer()), aviHeader=new DataView(aviBytes.buffer);
+    const firstChunk=20+aviHeader.getUint32(16,true)+12;
+    const textAt=at=>String.fromCharCode(...aviBytes.subarray(at,at+4));
+    verify(textAt(0)==="RIFF"&&textAt(firstChunk)==="00db"&&aviHeader.getUint32(4,true)===aviBytes.length-8&&
+        aviBytes[firstChunk+8]===100&&aviBytes[firstChunk+9]===70&&aviBytes[firstChunk+10]===40,
+        "Contenedor AVI y píxeles completos sin compresión "+JSON.stringify({firstChunk,chunk:textAt(firstChunk),size:aviBytes.length,declared:aviHeader.getUint32(4,true),pixel:[...aviBytes.subarray(firstChunk+8,firstChunk+11)]}));
+    const originalRoutes=nativeBookmarkRows(String.raw`MVMODELS1
+"Planta" "\\\\servidor\\modelos\\planta"
+`);
+    verify(originalRoutes[0]?.path===String.raw`\\servidor\modelos\planta`,"Importación de ruta UNC original");
+    const originalCategories=nativeCategoryRows('MVATTRPREF2\nG 4 "Otros"\nG 6 "Proceso"\nN 7 "next"\nC 6 "OP-JNT-STATUS"\nS 1 "UID"\nS 0 "Name"');
+    verify(originalCategories.attributeGroups[6]==="Proceso"&&originalCategories.attributeCategories["op-jnt-status"]===6&&originalCategories.searchFields.includes("UID")&&!originalCategories.searchFields.includes("Name"),"Importación de categorías y campos originales");
+    const root=location.protocol!=="file:"&&navigator.storage?.getDirectory?await navigator.storage.getDirectory():null;
+    if(root){
+        for(const format of ["mp4","webm"]){
+            const entry=await root.getFileHandle("stream-test."+format,{create:true});
+            const writer=videoFileWriter(await entry.createWritable());
+            const encoder=await createReviewEncoder({width:96,height:72,fps:24,frameCount,format,quality:"fast",writer});
+            try{
+                for(let i=0;i<frameCount;i++){
+                    context.fillStyle=i%2?"red":"blue";context.fillRect(0,0,96,72);
+                    await encoder.encode(blit,i);
+                }
+                verify(await encoder.finish()===null,"Entrega directa por tramos");
+                await writer.commit();
+                const file=await entry.getFile(), video=document.createElement("video");
+                video.preload="auto";video.src=URL.createObjectURL(new Blob([file],{type:"video/"+format}));
+                try{
+                    await new Promise((resolve,reject)=>{video.onloadeddata=resolve;video.onerror=()=>reject(Error("Video escrito por tramos no legible"));});
+                    verify(video.videoWidth===96&&Math.abs(video.duration-frameCount/24)<.01,"Video escrito por tramos");
+                }finally{URL.revokeObjectURL(video.src);}
+                const cancelled=videoFileWriter(await entry.createWritable());
+                cancelled.write(new Uint8Array([1,2,3]));await cancelled.drain(true);await cancelled.abort();
+                verify((await entry.getFile()).size===file.size,"Cancelar conserva el contenido anterior");
+            }finally{encoder.close();await writer.abort();}
+        }
+    }
     return "PASS rótulos, avance, XLSX, recorrido original, Height Map, contorno, iluminación, brújulas, umbral y selección de superficies, y MP4/H.264";
 })()
 '@}
@@ -649,6 +1050,58 @@ try {
 '@
         $codecs|ConvertTo-Json -Compress
     }
+    if($RequireSmaa){
+        $result=Read-Js @'
+(async()=>{
+    const scene=document.createElement("canvas"), probe=createMeshRenderer(scene,()=>{},()=>{});
+    probe.begin([0,0,0]);
+    probe.add({vertices:Float32Array.of(-2,0,-2,2,0,-2,0,0,2),colors:Uint8Array.of(200,20,20,255,200,20,20,255,200,20,20,255),
+        indices:Uint32Array.of(0,1,2),opaque:3,partBounds:Float32Array.of(-2,0,-2,2,0,2),partEnds:Uint32Array.of(3),
+        objectIds:Uint32Array.of(0),partIds:Uint32Array.of(1),parts:1});
+    probe.publish();
+    const draw=()=>probe.draw({x:0,y:0,z:0,span:6},{yaw:0,pitch:0},{width:96,height:72,ratio:1},
+        {...defaultWebPreferences,ground:false,probeSmaa:true},0,Infinity,100,null,true);
+    draw();
+    for(let i=0;i<25&&!probe.smaaStatus().applied&&!probe.smaaStatus().failure;i++){
+        await new Promise(resolve=>setTimeout(resolve,50));draw();
+    }
+    const state=probe.smaaStatus();
+    if(!state.applied)throw Error("SMAA no se ejecutó: "+state.failure);
+    return {applied:state.applied,ready:state.ready};
+})()
+'@
+        "PASS SMAA implementado por GPU · $($result.applied) pases completos"
+    }
+    if($RequireSlowHevc){
+        if(!$ViewerUrl){throw 'HEVC lento necesita un lector local.'}
+        $result=Read-Js @'
+(async()=>{
+    const session=location.hash.slice(1), signal=new AbortController().signal;
+    const canvas=document.createElement("canvas"), frames=24;
+    canvas.width=128;canvas.height=96;
+    const context=canvas.getContext("2d");
+    const encoder=await createReviewEncoder({width:128,height:96,fps:24,frameCount:frames,format:"hevc-slow",signal,session});
+    try{
+        for(let i=0;i<frames;i++){
+            context.fillStyle="#95b4cb";context.fillRect(0,0,128,96);
+            context.fillStyle="#983621";context.fillRect(i*3,25,30,40);
+            await encoder.encode(canvas,i);
+        }
+        const output=await encoder.finish(), bytes=await output.arrayBuffer();
+        const tags=new TextDecoder().decode(bytes);
+        const video=document.createElement("video");video.preload="auto";video.src=URL.createObjectURL(output);
+        try{
+            await new Promise((resolve,reject)=>{video.onloadeddata=resolve;video.onerror=()=>reject(Error("HEVC lento no se pudo reproducir."));});
+            if(video.videoWidth!==128||Math.abs(video.duration-1)>.02||!tags.includes("hvc1")||!tags.includes("crf=18")){
+                throw Error("El archivo no acredita la resolución, duración y CRF solicitados.");
+            }
+            return {crf18:true,bytes:output.size,duration:video.duration};
+        }finally{URL.revokeObjectURL(video.src);}
+    }finally{await encoder.close();}
+})()
+'@
+        $result | ConvertTo-Json -Compress
+    }
 
     if ($Model) {
         Set-Input '#file' (Get-Item -LiteralPath $Model).FullName
@@ -686,6 +1139,57 @@ try {
         } else { Set-Input '#folder' $directory }
         $first = Wait-Viewer 180 'window.plantaMinimaStatus?.state === "ready" && window.plantaMinimaStatus.phase === "done"'
         if ($first.mode -ne '3d' -or $first.scene.triangles -lt 1 -or $null -ne $first.logo -or $first.camera.pitch -ne .60) { throw 'La maqueta no sustituyó el logo inicial.' }
+        if($RequireSharedCatalog){
+            $temporaryRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+            $fixture=Get-Item -LiteralPath $directory
+            if(!$ViewerUrl -or $fixture.Parent.FullName -ne $temporaryRoot -or $fixture.Name -cnotmatch '^PlantaMinima-0925-prueba-[a-zA-Z0-9]+$'){
+                throw 'La prueba de publicación requiere una maqueta sintética temporal abierta mediante el lector.'
+            }
+            $testHeaders=@{'X-PlantaMinima-Session'=$ViewerUrl.Fragment.TrimStart('#')}
+            $readerUrl=$ViewerUrl.GetLeftPart([UriPartial]::Authority)
+            $fixtureModel=Invoke-RestMethod -Uri "$readerUrl/api/model" -Method Post -Headers $testHeaders -ContentType 'application/json' -Body (@{path=$directory}|ConvertTo-Json -Compress)
+            $fixtureApi="$readerUrl/api/model/$($fixtureModel.id)"
+            Read-Js 'document.querySelector("#publishModelIndex").click()' | Out-Null
+            Wait-Viewer 30 'document.querySelector("#publishModelStatus").textContent.startsWith("Índice publicado")' | Out-Null
+            $testHeaders['X-PlantaMinima-Index']=$first.index.stamp
+            $preview=Invoke-WebRequest -UseBasicParsing -Uri "$fixtureApi/catalog-shared-preview-v1" -Headers $testHeaders
+            if($preview.StatusCode -ne 200 -or $preview.RawContentLength -le 8){throw 'La vista general no se puede leer de forma independiente.'}
+            Invoke-RestMethod -Uri "$fixtureApi/cache" -Method Delete -Headers $testHeaders | Out-Null
+            if(!(Test-Path -LiteralPath (Join-Path $directory 'PlantaMinima-catalogo-v1.pmindex'))){throw 'El índice compartido no se publicó junto a la maqueta.'}
+            Open-ModelList
+            Read-Js $openRoute | Out-Null
+            $shared=Wait-Viewer 30 'plantaMinimaStatus.state==="ready" && plantaMinimaStatus.phase==="done" && plantaMinimaStatus.index?.phases?.shared===true'
+            if($shared.index.objects -ne $first.index.objects -or $shared.scene.triangles -ne $first.scene.triangles){throw 'La lectura compartida cambió la escena.'}
+            $origin=Get-Item -LiteralPath (Join-Path $directory 'octree.bytes')
+            $origin.LastWriteTimeUtc=$origin.LastWriteTimeUtc.AddSeconds(5)
+            Open-ModelList
+            Read-Js $openRoute | Out-Null
+            $source=Wait-Viewer 30 "plantaMinimaStatus.state==='ready' && plantaMinimaStatus.phase==='done' && plantaMinimaStatus.index?.stamp!=='$($shared.index.stamp)'"
+            if($source.index.phases.shared -or $source.scene.triangles -ne $first.scene.triangles){throw 'El lector no recuperó la geometría original después de caducar el índice.'}
+            Read-Js 'document.querySelector("#publishModelIndex").click()' | Out-Null
+            Wait-Viewer 30 'document.querySelector("#publishModelStatus").textContent.startsWith("Índice publicado")' | Out-Null
+            Invoke-RestMethod -Uri "$fixtureApi/cache" -Method Delete -Headers $testHeaders | Out-Null
+            Open-ModelList
+            Read-Js $openRoute | Out-Null
+            Wait-Viewer 30 'plantaMinimaStatus.state==="ready" && plantaMinimaStatus.phase==="done" && plantaMinimaStatus.index?.phases?.shared===true' | Out-Null
+            'PASS vista general independiente, publicación compartida, reapertura, caducidad y reemplazo'
+            $metrics=Read-Js @'
+(async () => {
+    const original=URL.createObjectURL;
+    try {
+        let report;
+        URL.createObjectURL=blob=>(report=blob,original.call(URL,blob));
+        const button=document.querySelector("#saveDiagnostics");
+        button.click();
+        return JSON.parse(await report.text());
+    } finally { URL.createObjectURL=original; }
+})()
+'@
+            if(!$metrics.navigation.drawCpu.samples -or !$metrics.navigation.uploadCpu.samples -or
+                !$metrics.navigation.uploadedBytes -or $null -eq $metrics.scene.meshPackMs){throw ('Faltan medidas de preparación, subida o dibujo. '+($metrics | ConvertTo-Json -Depth 5 -Compress))}
+            'PASS diagnóstico con preparación, subida y dibujo separados'
+            $metrics.navigation | ConvertTo-Json -Depth 5 -Compress
+        }
         if($RequireMigrationParity){
             $groundTest=Read-Js @'
 (() => {
@@ -740,6 +1244,27 @@ try {
         }
         if ($ViewerUrl) { 'PASS apertura directa desde la fila, sin selector de carpetas' }
         else { 'PASS apertura y carga por zona en la maqueta real' }
+        if ($TimelineWorkbook) {
+            Read-Js 'document.querySelector("#toolbar [data-action=timeline]").click();document.querySelector("#toolPopup [data-action=timelineSettings]").click()' | Out-Null
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            Set-Input '#reviewBody input[type=file]' (Get-Item -LiteralPath $TimelineWorkbook).FullName
+            $state=Wait-Viewer $AttributeTimeout 'plantaMinimaStatus.review.temporal>0 || /requiere|no contiene|ninguna fila|no se pudo/i.test(document.querySelector("#reviewStatus").textContent)'
+            if(!$state.review.temporal){throw (Read-Js 'document.querySelector("#reviewStatus").textContent')}
+            $result=Read-Js @'
+(() => {
+    const slider=document.querySelector("#reviewBody input[type=range]"), date=document.querySelector("#reviewBody output");
+    const begin=date.textContent;
+    if(slider.disabled)throw Error("El control de fechas sigue bloqueado.");
+    slider.value=slider.max;
+    slider.dispatchEvent(new Event("input"));
+    if(begin===date.textContent)throw Error("El control no cambió la fecha.");
+    return {begin,end:date.textContent,objects:plantaMinimaStatus.review.temporal};
+})()
+'@
+            [ordered]@{timeline=$result;elapsedMs=$timer.ElapsedMilliseconds;status=(Read-Js 'document.querySelector("#reviewStatus").textContent')}|ConvertTo-Json -Depth 4 -Compress
+            Read-Js 'document.querySelector("#reviewClose").click()' | Out-Null
+            if((Read-Js 'plantaMinimaStatus.review.temporal') -ne 0){throw 'El avance no se desactivó al cerrar.'}
+        }
         if($StyleWorkbook){
             Read-Js 'document.querySelector("#toolbar [data-action=paint]").click()' | Out-Null
             Set-Input '#reviewBody input[type=file]' $StyleWorkbook
@@ -751,10 +1276,11 @@ try {
         $first.scene | Format-List
         if($RequireCatalogCache -and !$first.index.indexCache){throw 'La reapertura no reutilizó el catálogo espacial.'}
         if($RefreshFixtureNode){
+            $beforeNodeRefresh=Wait-Viewer 75 'plantaMinimaStatus.phase==="done" && plantaMinimaStatus.scene?.request===plantaMinimaStatus.request'
             $fixture=(Resolve-Path -LiteralPath $RefreshFixtureNode).Path
             if([IO.Directory]::Exists($fixture)){
-                if($first.scene.firstNode -cnotmatch '^(?:lod[0-9]+nodes|proceduralnodes)/[0-9]+\.bytes$'){throw 'La escena no informó el nodo inicial.'}
-                $fixture=(Resolve-Path -LiteralPath (Join-Path $fixture $first.scene.firstNode)).Path
+                if($beforeNodeRefresh.scene.firstNode -cnotmatch '^(?:lod[0-9]+nodes|proceduralnodes)/[0-9]+\.bytes$'){throw 'La escena no informó el nodo inicial.'}
+                $fixture=(Resolve-Path -LiteralPath (Join-Path $fixture $beforeNodeRefresh.scene.firstNode)).Path
             }
             $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
             if(!$fixture.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase)-or
@@ -766,8 +1292,8 @@ try {
             $stamp=[IO.File]::GetLastWriteTimeUtc($fixture)
             try{
                 [IO.File]::SetLastWriteTimeUtc($fixture,$stamp.AddSeconds(5))
-                $changed=Wait-Viewer 75 "plantaMinimaStatus.request>$($first.request) && plantaMinimaStatus.scene?.refreshNodes>0 && plantaMinimaStatus.phase==='done'"
-                if($changed.index.stamp -cne $first.index.stamp -or $changed.scene.reusedParts -lt 1 -or $changed.scene.refreshErrors -or
+                $changed=Wait-Viewer 75 "plantaMinimaStatus.request>$($beforeNodeRefresh.request) && plantaMinimaStatus.scene?.refreshNodes>0 && plantaMinimaStatus.phase==='done'"
+                if($changed.index.stamp -cne $beforeNodeRefresh.index.stamp -or $changed.scene.reusedParts -lt 1 -or $changed.scene.refreshErrors -or
                     (Read-Js 'JSON.stringify(plantaMinimaStatus.camera)') -cne $camera){throw 'El nodo actualizado invalidó la escena completa.'}
                 "PASS nodo actualizado sin cambiar el índice ni el encuadre · $($changed.scene.reusedParts) partes reutilizadas"
             }finally{[IO.File]::SetLastWriteTimeUtc($fixture,$stamp)}
@@ -936,6 +1462,84 @@ try {
 '@ | Out-Null
             'PASS un clic selecciona y enfoca el UID exacto devuelto por el catálogo real'
         }
+        if($RequireNavigationFixes) {
+            Read-Js @'
+(() => {
+    const zoom=document.querySelector("#toolbar [data-action=zoom]");
+    zoom.click();document.querySelector("#toolPopup [data-action=top]").click();
+    const top=plantaMinimaStatus.camera;
+    zoom.click();document.querySelector("#toolPopup [data-action=perspective]").click();
+    const perspective=plantaMinimaStatus.camera;
+    if(top.pitch<1.5||perspective.pitch<.2||perspective.pitch>1||perspective.parallel||
+        !["x","y","z","span"].every(key=>perspective[key]===top[key]))
+        throw Error("Perspectiva no inclinó la vista superior conservando el centro y el zoom");
+})()
+'@ | Out-Null
+            'PASS Perspectiva funciona en la vista 3D y conserva el zoom'
+            Read-Js 'document.querySelector("#toolbar [data-action=zoom]").click();document.querySelector("#toolPopup [data-action=home]").click()' | Out-Null
+            Read-Js 'new Promise(done=>setTimeout(done,200))' | Out-Null
+            Wait-Viewer 120 'plantaMinimaStatus.phase==="done" && plantaMinimaStatus.coverage.parts>0' | Out-Null
+            Read-Js 'document.querySelector("#toolbar [data-action=walk]").click()' | Out-Null
+            foreach($point in @(@{x=720;y=510},@{x=690;y=555},@{x=565;y=580},@{x=770;y=440})) {
+                Invoke-Cdp 'Input.dispatchMouseEvent' @{type='mousePressed';x=$point.x;y=$point.y;button='left';buttons=1;clickCount=1} | Out-Null
+                Invoke-Cdp 'Input.dispatchMouseEvent' @{type='mouseReleased';x=$point.x;y=$point.y;button='left';buttons=0;clickCount=1} | Out-Null
+                if((Read-Js 'plantaMinimaStatus.walk') -eq 'walking'){break}
+            }
+            Wait-Viewer 10 'plantaMinimaStatus.walk==="walking"' | Out-Null
+            Read-Js @'
+(async () => {
+    const view=document.querySelector("#meshView");
+    const eye=()=>{const {camera:c,viewport:v}=plantaMinimaStatus;return viewRay(c,c,60,v,v.width/2,v.height/2).origin;};
+    const key=(type,key,code)=>view.dispatchEvent(new KeyboardEvent(type,{key,code,bubbles:true,cancelable:true}));
+    const frame=()=>new Promise(requestAnimationFrame);
+    const start=eye();
+    key("keydown"," ","Space");
+    let peak=0, landed=false;
+    const deadline=performance.now()+4000;
+    while(performance.now()<deadline){
+        await frame();
+        const here=eye(), height=here[2]-start[2];
+        peak=Math.max(peak,height);
+        if(peak>.3&&Math.abs(height)<.001){landed=true;break;}
+    }
+    if(!landed||peak>.72||Math.hypot(eye()[0]-start[0],eye()[1]-start[1])>.01)throw Error("El salto vertical no volvió a la altura inicial");
+    const yaw=plantaMinimaStatus.camera.yaw, before=eye();
+    key("keydown","w","KeyW");key("keydown"," ","Space");key("keyup","w","KeyW");
+    while(performance.now()<deadline+4000){
+        await frame();
+        const here=eye(), dx=here[0]-before[0],dy=here[1]-before[1];
+        if(-Math.sin(yaw)*dx-Math.cos(yaw)*dy>.65){
+            if(Math.abs(dx*Math.cos(yaw)-dy*Math.sin(yaw))>.015)throw Error("El salto perdió el rumbo");
+            return;
+        }
+    }
+    throw Error("El salto no conservó el avance de Caminata");
+})()
+'@ | Out-Null
+            Read-Js 'document.querySelector("#toolbar [data-action=walk]").click()' | Out-Null
+            'PASS Caminata salta, aterriza y conserva el rumbo al soltar avance'
+            Read-Js 'document.querySelector("#toolbar [data-action=zoom]").click();document.querySelector("#toolPopup [data-action=home]").click()' | Out-Null
+            Wait-Viewer 120 'plantaMinimaStatus.phase==="done"' | Out-Null
+            $beforeCut=Read-Js 'plantaMinimaStatus.request'
+            Read-Js 'document.querySelector("#toolbar [data-action=cut]").click()' | Out-Null
+            Wait-Viewer 10 'document.querySelectorAll("#reviewOverlay .cut-face").length>0' | Out-Null
+            Read-Js @'
+(() => {
+    const max=document.querySelectorAll("#reviewBody input[type=range]")[3];
+    max.value=max.min;max.dispatchEvent(new Event("input"));
+})()
+'@ | Out-Null
+            Read-Js 'document.querySelector("#reviewClose").click()' | Out-Null
+            $cut=Wait-Viewer 120 "plantaMinimaStatus.scene?.request>$beforeCut && plantaMinimaStatus.phase==='done' && document.querySelectorAll('#reviewOverlay .cut-face').length===0"
+            if(!$cut.review.clip -or $cut.review.clip[0] -ne $cut.review.clip[3] -or
+                $cut.scene.reusedParts -ne 0 -or $cut.scene.parts -ge $first.scene.parts){
+                throw 'Se perdió el recorte o quedaron lotes del volumen anterior.'
+            }
+            "PASS cerrar editor oculta tiradores y conserva el recorte con $($cut.scene.parts) partes"
+            Read-Js 'document.querySelector("#toolbar [data-action=cut]").click();[...document.querySelectorAll("#reviewBody button")].find(b=>b.textContent==="Desactivar recorte").click()' | Out-Null
+            Wait-Viewer 120 "plantaMinimaStatus.scene?.request>$($cut.scene.request) && plantaMinimaStatus.phase==='done' && plantaMinimaStatus.coverage.parts>0" | Out-Null
+            'PASS desactivar recorte recupera la geometría exterior'
+        }
         if($RequireWalkRifle){
             $shortcut='document.querySelector("#meshView").dispatchEvent(new KeyboardEvent("keydown",{key:"F12",ctrlKey:true,bubbles:true,cancelable:true}));'
             Read-Js $shortcut | Out-Null
@@ -1049,7 +1653,11 @@ try {
             [ordered]@{firstMs=$first.firstDrawing.ms;firstFrameMs=$first.firstFrame.ms;sceneFrameMs=$first.sceneFrame.ms;
                 observedGeometryMs=(Read-Js 'window.openingVisibleMs??null');sourceStamp=$first.index.stamp;
                 indexMs=$first.index.elapsed;indexCache=$first.index.indexCache;baseMs=$first.scene.base.elapsed;sceneMs=$first.scene.elapsed;
-                parts=$first.scene.parts;curves=$first.scene.proceduralParts;triangles=$first.scene.triangles;phases=$first.index.phases;samples=$samples} | ConvertTo-Json -Depth 5 -Compress
+                parts=$first.scene.parts;curves=$first.scene.proceduralParts;triangles=$first.scene.triangles;geometryBundles=$first.scene.geometryBundles;geometryBundledNodes=$first.scene.geometryBundledNodes;meshPackMs=$first.scene.meshPackMs;phases=$first.index.phases;samples=$samples} | ConvertTo-Json -Depth 5 -Compress
+            if($BenchmarkBackground){
+                $background=Wait-Viewer 90 'plantaMinimaStatus.scene?.backgroundDone===true'
+                [ordered]@{backgroundMs=$background.scene.backgroundElapsed;parts=$background.scene.parts;triangles=$background.scene.triangles;geometryBundles=$background.scene.geometryBundles;geometryBundledNodes=$background.scene.geometryBundledNodes;errors=$background.scene.backgroundErrors} | ConvertTo-Json -Compress
+            }
             if($WaitCatalogPublication){
                 $state=Wait-Viewer 60 'plantaMinimaStatus.index.indexSaved!==undefined'
                 if(!$state.index.indexSaved){throw "No se publicó el catálogo espacial. HTTP $($state.index.indexSaveStatus)."}
@@ -1074,8 +1682,75 @@ try {
                 Read-Js 'document.querySelector("#searchResults button").click()' | Out-Null
                 $near=Wait-Viewer 120 "plantaMinimaStatus.request>$prior && plantaMinimaStatus.phase==='done'"
                 [ordered]@{uid=$uid;elapsedMs=$timer.ElapsedMilliseconds;firstDetailMs=$near.scene.firstDetail;focused=$near.scene.focusedParts;
-                    focusExpected=$near.scene.focusExpected;focusMs=$near.scene.focusElapsed;
+                    focusExpected=$near.scene.focusExpected;focusMs=$near.scene.focusElapsed;geometryBundles=$near.scene.geometryBundles;geometryBundledNodes=$near.scene.geometryBundledNodes;
                     detail=$near.scene.detail;parts=$near.scene.parts;reused=$near.scene.reusedParts;errors=$near.scene.errors} | ConvertTo-Json -Compress
+            }
+            if($EquipmentName -or $BenchmarkNamedFilter){
+                Read-Js @'
+(() => {
+    const d=document.querySelector.bind(document);
+    d("#tabSearch").click();d("#searchConfig").click();
+    for(const row of d("#reviewBody").querySelectorAll("label")){
+        const check=row.querySelector("input"), want=row.textContent==="Name";
+        if(check&&check.checked!==want)check.click();
+    }
+    [...d("#reviewBody").querySelectorAll("button")].find(b=>b.textContent==="Guardar").click();
+})()
+'@ | Out-Null
+            }
+            if($EquipmentName){
+                $name=ConvertTo-Json $EquipmentName -Compress
+                Read-Js "document.querySelector('#searchUid').value=$name;document.querySelector('#searchForm').requestSubmit();" | Out-Null
+                Wait-Viewer 160 "[...document.querySelectorAll('#searchResults button')].some(b=>b.textContent.trim()===$name)" | Out-Null
+                $uid=Read-Js "[...document.querySelectorAll('#searchResults button')].find(b=>b.textContent.trim()===$name).dataset.uid"
+                if((Read-Js '!document.querySelector("#cancelSearch").hidden')){Read-Js 'document.querySelector("#cancelSearch").click()' | Out-Null}
+                $prior=Read-Js 'plantaMinimaStatus.request'
+                $timer=[Diagnostics.Stopwatch]::StartNew()
+                Read-Js "[...document.querySelectorAll('#searchResults button')].find(b=>b.textContent.trim()===$name).click()" | Out-Null
+                $focused=Wait-Viewer 125 "plantaMinimaStatus.selected===1 && plantaMinimaStatus.request>$prior && plantaMinimaStatus.phase==='done'"
+                [ordered]@{equipment=$EquipmentName;uid=$uid;sceneMs=$timer.ElapsedMilliseconds;firstDetailMs=$focused.scene.firstDetail;
+                    detail=$focused.scene.detail;parts=$focused.scene.parts;errors=$focused.scene.errors} | ConvertTo-Json -Compress
+            }
+            if($BenchmarkNamedFilter){
+                if($NamedFilterSample -and (Test-Path -LiteralPath $NamedFilterSample)){
+                    $names=Get-Content -LiteralPath $NamedFilterSample -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if($names.Count -ne 200){throw 'La muestra debe contener 200 nombres.'}
+                    $sample=ConvertTo-Json -InputObject @($names) -Compress
+                    Read-Js "window.namedFilterSample=$sample;" | Out-Null
+                }else{
+                    Read-Js 'document.querySelector("#tabSearch").click();document.querySelector("#searchUid").value="PTC";document.querySelector("#searchForm").requestSubmit();' | Out-Null
+                    Wait-Viewer 175 'new Set([...document.querySelectorAll("#searchResults button")].map(b=>b.textContent.trim()).filter(Boolean)).size>=200' | Out-Null
+                    Read-Js 'window.namedFilterSample=[...new Set([...document.querySelectorAll("#searchResults button")].map(b=>b.textContent.trim()).filter(Boolean))].slice(0,200);' | Out-Null
+                    if($NamedFilterSample){
+                        $sample=Read-Js 'JSON.stringify(namedFilterSample)'
+                        Set-Content -LiteralPath $NamedFilterSample -Value $sample -Encoding UTF8
+                    }
+                }
+                if($CaptureNamedFilterSample){'PASS muestra fija de 200 nombres';return}
+                Read-Js @'
+(() => {
+    const d=document.querySelector.bind(document);
+    const names=window.namedFilterSample;
+    if(!d("#cancelSearch").hidden)d("#cancelSearch").click();
+    d("#toolbar [data-action=filters]").click();d("#toolPopup [data-action=filterApply]").click();
+    const row=d(".filter-row"), comparison=row.querySelector("select"), field=row.querySelector("input");
+    field.value="Name";field.dispatchEvent(new Event("input"));field.focus();
+    comparison.value="Igual";comparison.dispatchEvent(new Event("change"));
+    d("#filterPaste").value=names.join("\n");d("#applyFilterPaste").click();
+    if(!d("#filterStatus").textContent.startsWith("200 condiciones"))throw Error("El filtro no incorporó los 200 valores.");
+})()
+'@ | Out-Null
+                $timer=[Diagnostics.Stopwatch]::StartNew()
+                Read-Js 'document.querySelector("#applyFilter").click()' | Out-Null
+                $found=Wait-Viewer 230 'plantaMinimaStatus.selected>=200&&document.querySelector("#cancelSearch").hidden&&document.querySelector("#toolbar [data-action=filters]").getAttribute("aria-pressed")==="true"'
+                $signature=Read-Js @'
+(async()=>{
+    const ids=[...document.querySelectorAll("#searchResults button")].map(b=>b.dataset.uid).sort();
+    const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ids.join("\n"))));
+    return [...hash].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+})()
+'@
+                [ordered]@{filterNameCount=200;selected=$found.selected;ms=$timer.ElapsedMilliseconds;visibleUidHash=$signature} | ConvertTo-Json -Compress
             }
             if($NavigationRoute){
                 $positions = Get-Content -LiteralPath $NavigationRoute -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1194,41 +1869,45 @@ try {
             $background=Wait-Viewer 120 "window.plantaMinimaStatus.request === $requestNumber && window.plantaMinimaStatus.phase === 'done' && window.plantaMinimaStatus.scene.backgroundParts >= 5000"
             "PASS fondo en la misma vista: $($background.scene.backgroundParts) partes; $($background.scene.parts) acumuladas, $($background.scene.backgroundTriangles) triangulos adicionales"
         }
+        $beforePanel=Read-Js 'window.plantaMinimaStatus'
         $originalEye = Read-Js '(() => { const s = window.plantaMinimaStatus, c = s.camera; return viewRay(c,c,+document.querySelector("#fov").value,s.viewport,0,0).origin; })()'
         Read-Js 'document.querySelector("#toolbar [data-action=panel]").click()' | Out-Null
         Wait-Viewer 15 'document.querySelector("#controlPanel").hidden' | Out-Null
         $wideEye = Read-Js '(() => { const s = window.plantaMinimaStatus, c = s.camera; return viewRay(c,c,+document.querySelector("#fov").value,s.viewport,0,0).origin; })()'
         $wideAngles = Read-Js 'window.plantaMinimaStatus.camera'
-        if ($wideAngles.yaw -ne $first.camera.yaw -or $wideAngles.pitch -ne $first.camera.pitch -or
+        if ($wideAngles.yaw -ne $beforePanel.camera.yaw -or $wideAngles.pitch -ne $beforePanel.camera.pitch -or
             (0..2 | Where-Object { [Math]::Abs($originalEye[$_] - $wideEye[$_]) -gt 0.00001 })) { throw 'El panel cambio la posicion o direccion de la camara.' }
         Read-Js 'document.querySelector("#toolbar [data-action=panel]").click()' | Out-Null
         Wait-Viewer 12 '!document.querySelector("#controlPanel").hidden && window.plantaMinimaStatus.phase === "done"' | Out-Null
-        if ((Read-Js 'window.plantaMinimaStatus.request') -ne $first.request) { throw 'Cambiar el panel volvió a cargar la escena.' }
+        if ((Read-Js 'window.plantaMinimaStatus.request') -ne $beforePanel.request) { throw 'Cambiar el panel volvió a cargar la escena.' }
         'PASS camara y zoom conservados al ocultar y mostrar Atributos'
 
         if($RequireCompassAlignment){
             $aligned=Read-Js @'
-(() => {
+(async () => {
     const canvas=document.querySelector("#compassView"), choice=document.querySelector("#compass");
-    const set=style=>{choice.value=style;choice.dispatchEvent(new Event("change"));};
+    const set=async style=>{
+        choice.value=style;choice.dispatchEvent(new Event("change"));
+        await new Promise(requestAnimationFrame);
+    };
     const pose=()=>window.plantaMinimaStatus.camera;
     const click=([x,y])=>{const rect=canvas.getBoundingClientRect();canvas.dispatchEvent(new MouseEvent("click",{clientX:rect.left+x*rect.width/compassWidth,clientY:rect.top+y*rect.height/compassHeight}));};
     const same=(a,b,keys)=>keys.every(key=>Math.abs(a[key]-b[key])<1e-7);
     const near=(a,b)=>Math.hypot(...a.map((value,i)=>value-b[i]))<1e-7;
     const eye=c=>{const distance=cameraDistance(c,+document.querySelector("#fov").value,c.width,c.height);return viewTarget(c).map((value,i)=>value+cameraAxes(c).eye[i]*distance);};
-    set("cube");
+    await set("cube");
     const before=pose(), point=[Math.sign(Math.sin(before.yaw))||1,Math.sign(Math.cos(before.yaw))||1,Math.sign(before.pitch)||1];
     click(compassCubeProject(point,cameraAxes(before)));
     const vertex=pose(), expected=compassViewAngles(point);
     if(!same(vertex,expected,["yaw","pitch"])||!same(vertex,before,["x","y","z","span"]))throw Error("El vértice cambió el centro o el zoom.");
     for(const style of ["needle","ring","arrow"]){
-        set("cube");click(compassCubeProject([1,-1,1],cameraAxes(pose())));
-        set(style);
+        await set("cube");click(compassCubeProject([1,-1,1],cameraAxes(pose())));
+        await set(style);
         const start=pose();click([68,62]);
         const result=pose();
         if(!near(eye(start),eye(result))||Math.abs(result.yaw-Math.PI)>1e-7||Math.abs(result.pitch)>1e-7)throw Error("La brújula "+style+" no replicó Norte.");
     }
-    set("cube");
+    await set("cube");
     return true;
 })()
 '@
@@ -1240,6 +1919,47 @@ try {
             Start-Sleep -Milliseconds 350
             $capture = Invoke-Cdp 'Page.captureScreenshot' @{format='png'}
             [IO.File]::WriteAllBytes([IO.Path]::GetFullPath($Screenshot), [Convert]::FromBase64String($capture.data))
+        }
+        if($RequireExclusions){
+            if(!$Uid -or $Uid -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$'){throw 'Indicá un UID para probar exclusiones.'}
+            Read-Js @'
+(() => {
+    const d=document.querySelector.bind(document);
+    d("#tabSearch").click();d("#searchConfig").click();
+    const uid=[...d("#reviewBody").querySelectorAll("label")].find(row=>row.textContent==="UID").querySelector("input");
+    window.exclusionTestHadUid=uid.checked;
+    if(!uid.checked)uid.click();
+    [...d("#reviewBody").querySelectorAll("button")].find(b=>b.textContent==="Guardar").click();
+})()
+'@ | Out-Null
+            $uidJson=ConvertTo-Json $Uid -Compress
+            $query="document.querySelector('#searchUid').value=$uidJson;document.querySelector('#searchForm').requestSubmit()"
+            Read-Js $query | Out-Null
+            $row="Array.from(document.querySelectorAll('#searchResults button')).find(b=>b.dataset.uid===$uidJson)"
+            Wait-Viewer 20 "!!($row)" | Out-Null
+            Read-Js "($row).click()" | Out-Null
+            Wait-Viewer 20 'plantaMinimaStatus.selected===1' | Out-Null
+            Read-Js 'document.querySelector("#toolbar [data-action=isolate]").click();document.querySelector("#toolPopup [data-action=exclude]").click();' | Out-Null
+            Wait-Viewer 30 'plantaMinimaStatus.selected===0' | Out-Null
+            Read-Js 'document.querySelector("#toolbar [data-action=isolate]").click();document.querySelector("#toolPopup [data-action=showAll]").click();' | Out-Null
+            Read-Js $query | Out-Null
+            Wait-Viewer 25 "!($row) && document.querySelector('#cancelSearch').hidden && !!document.querySelector('#searchStatus').textContent" | Out-Null
+            Read-Js 'document.querySelector("#toolbar [data-action=isolate]").click();document.querySelector("#toolPopup [data-action=exclusions]").click();' | Out-Null
+            if((Read-Js 'document.querySelector("#reviewBody textarea").value') -ne $Uid){throw 'La exclusión no persistió al mostrar todo.'}
+            Read-Js 'document.querySelector("#reviewBody textarea").value="";document.querySelector("#reviewBody button").click();' | Out-Null
+            Wait-Viewer 25 '!document.querySelector("#reviewDialog").open' | Out-Null
+            Read-Js $query | Out-Null
+            Wait-Viewer 20 "!!($row)" | Out-Null
+            Read-Js @'
+(() => {
+    if(exclusionTestHadUid)return;
+    const d=document.querySelector.bind(document);
+    d("#searchConfig").click();
+    [...d("#reviewBody").querySelectorAll("label")].find(row=>row.textContent==="UID").querySelector("input").click();
+    [...d("#reviewBody").querySelectorAll("button")].find(b=>b.textContent==="Guardar").click();
+})()
+'@ | Out-Null
+            'PASS excluir, conservar al mostrar todo y reincorporar el UID'
         }
         if (!$SkipGestureTests) {
             Move-ModelPointer 'left' 1 0

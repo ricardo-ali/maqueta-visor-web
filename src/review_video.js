@@ -1,71 +1,59 @@
-async function recordReviewVideo({views,options,signal,progress,file,source,workerSource,catalogSnapshot}) {
+function videoSceneFrusta(a,b,viewport,frame,from=0,to=1){
+    const ease=t=>t*t*t*(10+t*(-15+t*6));
+    const start=ease(from), end=ease(to), duration=b?end-start:0;
+    const pose=t=>b?interpolateReview(a,b,t,false):a;
+    const frustum=view=>sceneFrustum(view.camera,view.angles,viewport,view.appearance?.fov??60,frame);
+    const first=pose(start), last=duration?pose(end):first;
+    const begin=frustum(first), finish=duration?frustum(last):begin;
+    const travel=duration?Math.hypot(...finish.origin.map((value,i)=>value-begin.origin[i])):0;
+    const angle=duration*(b?Math.abs(normalizeYaw(b.angles.yaw-a.angles.yaw))+Math.abs(b.angles.pitch-a.angles.pitch):0);
+    const distance=view=>cameraDistance(view.camera,view.appearance?.fov??60,viewport.width,viewport.height);
+    const closest=Math.min(distance(first),distance(last));
+    const count=Math.min(48,Math.max(1,Math.ceil(Math.max(angle/(Math.PI/18),travel/Math.max(.5,closest*.3)))));
+    const result=[];
+    for(let i=0;i<count;i++){
+        const left=i?frustum(pose(start+duration*i/count)):begin;
+        const right=i+1===count?finish:frustum(pose(start+duration*(i+1)/count));
+        const center=duration?frustum(pose(start+duration*(i+.5)/count)):begin;
+        const horizontal=Math.max(left.horizontal,right.horizontal), vertical=Math.max(left.vertical,right.vertical);
+        let parallelScale=0;
+        if(center.parallel){
+            // Distance and lens are monotone, but their product can have an interior extremum.
+            const leftDistance=left.focal/viewport.height*2*left.parallel[1];
+            const rightDistance=right.focal/viewport.height*2*right.parallel[1];
+            const halfHeight=Math.max(leftDistance,rightDistance)*vertical;
+            center.parallel=[halfHeight*viewport.width/viewport.height,halfHeight];
+            parallelScale=viewport.height/(2*Math.min(leftDistance,rightDistance)*Math.min(left.vertical,right.vertical));
+        }
+        result.push({...center,horizontal,vertical,distance:Math.max(left.distance,right.distance),focal:Math.max(left.focal,right.focal),far:Math.max(left.far,right.far,a.modelReach??0),
+            // Expand the planes for all eye positions and directions within the interval.
+            sweep:{travel:travel/(count*2),rotation:2*Math.sin(angle/(count*4)),parallelScale}});
+    }
+    return result;
+}
+
+async function recordReviewVideo({views,options,signal,progress,file,source,workerSource,reader,excludedUids}) {
     if(!file||!source)throw new Error("Abrí la carpeta del modelo para exportar el recorrido.");
     const viewport={width:Math.round(options.w),height:Math.round(options.h),ratio:1};
     const {fps,timeline}=options;
     const total=views.reduce((n,v,i)=>n+v.hold+(i+1<views.length?v.transition:0),0);
-    const frameCount=Math.max(2,Math.ceil(total*fps));
+    const frames=total*fps;
+    const frameCount=Math.max(2,Math.ceil(frames-4*Number.EPSILON*Math.max(1,frames)));
     const sceneCanvas=document.createElement("canvas"), target=document.createElement("canvas");
     target.width=viewport.width;target.height=viewport.height;
     const g=target.getContext("2d"), renderer=createMeshRenderer(sceneCanvas,()=>{},()=>{});
     const compassCanvas=document.createElement("canvas");compassCanvas.width=compassWidth;compassCanvas.height=compassHeight;
     const compass=createCompass(compassCanvas,()=>{});
-    const url=URL.createObjectURL(new Blob([workerSource],{type:"text/javascript"}));
-    const worker=new Worker(url);URL.revokeObjectURL(url);
+    let worker=reader;
+    if(!worker){
+        const url=URL.createObjectURL(new Blob([workerSource],{type:"text/javascript"}));
+        try{worker=new Worker(url);}finally{URL.revokeObjectURL(url);}
+    }
     const cancelled=()=>{if(signal.aborted)throw new DOMException("Exportación cancelada.","AbortError");};
-    let waiting, next=0, baseOrigin, origin, encoder;
-    let totalBytes=0, overflow=false, preparationMs=0, drawMs=0, encodeMs=0, preparedMeshHits=0;
-    const maxBytes=Math.min(400,Math.max(128,(navigator.deviceMemory||4)*55))*1024*1024;
-    const collected=new Set(), best=new Map();
-
-    function append(batch) {
-        if(overflow)return;
-        let start=0;
-        const keys=[],bytes=batch.vertices.byteLength+batch.indices.byteLength+batch.colors.byteLength+(batch.normals?.byteLength??0)+
-            batch.partEnds.byteLength+batch.objectIds.byteLength+(batch.partIds?.byteLength??0)+batch.partBounds.byteLength+(batch.aspects?.byteLength??0);
-        const entry={batch,keys,origin,bytes,kept:0};
-        for(let i=0;i<batch.partEnds.length;i++){
-            const end=batch.partEnds[i], key=`${batch.objectIds[i]}/${batch.partIds?.[i]??i}`;
-            keys.push(key);
-            const count=end-start;
-            const old=best.get(key);
-            if(count>(old?.count??0)){
-                if(old&&--old.entry.kept===0&&old.entry!==entry&&collected.delete(old.entry))totalBytes-=old.entry.bytes;
-                best.set(key,{entry,count});entry.kept++;
-            }
-            start=end;
-        }
-        if(!entry.kept)return;
-        totalBytes+=bytes;
-        if(totalBytes>maxBytes){
-            overflow=true;collected.clear();best.clear();
-            return;
-        }
-        collected.add(entry);baseOrigin??=origin;
-    }
-    function combine() {
-        renderer.begin(baseOrigin);
-        for(const entry of collected){
-            const {batch,keys,origin}=entry;
-            let start=0, length=0, opaque=0, parts=0;
-            const ranges=[];
-            for(let i=0;i<keys.length;i++) {
-                const end=batch.partEnds[i];
-                if(best.get(keys[i]).entry===entry){ranges.push([i,start,end]);length+=end-start;parts++;if(end<=batch.opaque)opaque=length;}
-                start=end;
-            }
-            if(!parts)continue;
-            const indices=new Uint32Array(length), partEnds=new Uint32Array(parts), objectIds=new Uint32Array(parts), partIds=new Uint32Array(parts), aspects=new Uint32Array(parts), partBounds=new Float32Array(parts*6);
-            const delta=origin.map((v,i)=>v-baseOrigin[i]);
-            if(delta.some(Boolean))for(let i=0;i<batch.vertices.length;i++)batch.vertices[i]+=delta[i%3];
-            let at=0;
-            ranges.forEach(([i,a,b],k)=>{
-                indices.set(batch.indices.subarray(a,b),at);at+=b-a;partEnds[k]=at;objectIds[k]=batch.objectIds[i];partIds[k]=batch.partIds?.[i]??i;aspects[k]=batch.aspects?.[i]??0;
-                for(let j=0;j<6;j++)partBounds[k*6+j]=batch.partBounds[i*6+j]+delta[j%3];
-            });
-            renderer.add({...batch,indices,opaque,partEnds,objectIds,partIds,partBounds,aspects});
-        }
-        renderer.publish();collected.clear();best.clear();
-    }
+    let waiting, next=0, encoder, writer;
+    let preparationMs=0, drawMs=0, encodeMs=0, preparedMeshHits=0, scenePreparations=0, sceneOmissions=0;
+    const maxBytes=Math.min(800,Math.max(256,(navigator.deviceMemory||4)*110))*1024*1024;
+    const workers=Math.min(4,Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)));
     function read(command, finish) {
         cancelled();
         return new Promise((resolve,reject)=>{waiting={finish,resolve,reject};worker.postMessage(command);});
@@ -73,6 +61,7 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
     const onAbort=()=>waiting?.reject(new DOMException("Exportación cancelada.","AbortError"));
     signal.addEventListener("abort",onAbort);
     worker.onerror=()=>waiting?.reject(new Error("No se pudo iniciar el lector de video."));
+    worker.onmessageerror=()=>waiting?.reject(new Error("El lector de video no pudo transferir la geometría."));
     worker.onmessage=async ({data})=>{
         if(data.type==="node-file"){
             try {
@@ -83,17 +72,19 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
         }
         try {
             if(data.type==="error")throw new Error(data.message);
-            if(data.type==="scene-start")origin=data.origin;
-            if(data.type==="scene-batch")append(data.batch);
+            if(data.type==="scene-start")renderer.clear(data.origin);
+            if(data.type==="scene-batch")renderer.add(data.batch);
             if(waiting?.finish===data.type){const {resolve}=waiting;waiting=null;resolve(data);}
         } catch(error){waiting?.reject(error);}
     };
 
     try {
-        encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality,signal});
+        if(options.destination)writer=videoFileWriter(await options.destination.createWritable());
+        cancelled();
+        encoder=await createReviewEncoder({...viewport,fps,frameCount,format:options.format,quality:options.quality,signal,writer,session:source.remote?.session});
         const indexStart=performance.now();
         progress("Preparando el índice para el video…");
-        const model=await read({type:"open",file,retainGeometry:true,remote:source.remote,expectedStamp:source.remote?.stamp,catalogSnapshot,
+        const model=await read(reader?{type:"open"}:{type:"open",file,retainGeometry:true,remote:source.remote,excludedUids,
             quiet:true,video:true,...viewport,pixels:5},"ready");
         renderer.aspectNames(new Map(model.aspects??[]));
         const indexMs=performance.now()-indexStart;
@@ -107,58 +98,62 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             }
             return values.map(uid=>cache.get(uid));
         };
+        const reach=Math.hypot(model.frame[2]-model.frame[0],model.frame[3]-model.frame[1])*3;
         for(const view of views){
             cancelled();
             const camera=resizeCamera({...view.camera,parallel:view.camera.parallel??!!view.nativeParallel},viewport,true), angles=view.angles;
-            const fov=view.appearance?.fov??60, frustum=sceneFrustum(camera,angles,viewport,fov,model.frame);
+            const fov=view.appearance?.fov??60;
             const disabled=new Set((model.aspects??[]).filter(([,name])=>!(view.appearance?.aspects?.[name]??(view.appearance?.aspectMode==="all"||view.appearance?.aspectMode!=="named"&&nativeDefaultAspects(name)))).map(([id])=>id));
             const minimumPixels=view.appearance?.minimumPixels??defaultWebPreferences.minimumPixels;
-            const sceneKey=JSON.stringify([camera,angles,fov,[...disabled],minimumPixels]);
+            const modelReach=Number.isFinite(view.modelReach)?view.modelReach:reach;
+            const poseKey=JSON.stringify([camera,angles,fov,modelReach]);
+            const drawKey=JSON.stringify([[...disabled],minimumPixels]);
             const resolve=async values=>(await identity(values)).filter(id=>id!=null);
             const styles=[...(view.styling??[]),...(view.paints??[])];
             const parts=async entries=>{const ids=await identity(entries.map(([uid])=>uid));
                 return new Map(entries.flatMap(([,parts],i)=>ids[i]==null?[]:[[ids[i],new Set(parts)]]));};
             const colors=await identity(styles.map(([uid])=>uid));
-            prepared.push({...view,camera,disabled,sceneKey,frustum,minimumPixels,paint:new Map(styles.flatMap(([,value],i)=>colors[i]==null?[]:[[colors[i],value]])),
+            prepared.push({...view,camera,modelReach,disabled,poseKey,drawKey,minimumPixels,paint:new Map(styles.flatMap(([,value],i)=>colors[i]==null?[]:[[colors[i],value]])),
                 hide:new Set(await resolve(view.hidden??[])),only:view.isolated?new Set(await resolve(view.isolated)):null,
                 pick:new Set(await resolve(view.selection??[])), parts:await parts(view.selectionParts??[]),
-                partMask:view.partVisibility?{defaultVisible:view.partVisibility.defaultVisible,exceptions:await parts(view.partVisibility.exceptions)}:null, lines:view.selectionBounds && (!view.appearance?.selectionMode || view.appearance?.selectionMode==="box")
-                    ?boxSegments(view.selectionBounds,[240,33,40],4):undefined});
+                partMask:view.partVisibility?{defaultVisible:view.partVisibility.defaultVisible,exceptions:await parts(view.partVisibility.exceptions)}:null,
+                lines:savedReviewLines(view)});
         }
-        await renderer.warmMaterials(prepared.flatMap(view=>[...new Set(view.paint.values())]));
-        let until=-1, signature;
-        async function prepareSegment(first){
+        await Promise.all([renderer.warmMaterials(prepared.flatMap(view=>[...new Set(view.paint.values())])),
+            prepared.some(view=>(view.appearance?.background??defaultWebPreferences.background)==="clouds")&&renderer.warmClouds()]);
+        let resident;
+        async function prepareSegment(index,blend){
+            const view=prepared[index], nextView=prepared[index+1];
+            const destination=nextView&&view.transition>0?nextView:null;
+            const clip=destination?reviewClipEnvelope(view.clip,destination.clip):view.clip??null;
+            const moving=destination&&view.poseKey!==destination.poseKey;
+            if(resident?.view===view&&blend<=resident.end)return false;
+            if(!moving&&resident?.end===1&&resident.view.drawKey===view.drawKey&&
+                resident.view.camera.parallel===view.camera.parallel&&
+                (resident.destination?.poseKey===view.poseKey||!resident.destination&&resident.view.poseKey===view.poseKey)&&
+                (!resident.clip||clip&&clip.every((value,i)=>i<3?value>=resident.clip[i]:value<=resident.clip[i])))return false;
             const start=performance.now();
-            // Reserve the next viewpoint in every segment that has a transition.
-            let last=Math.min(first+3,prepared.length-1);
-            const minimum=Math.min(first+1,prepared.length-1);
+            let end=resident?.view===view?Math.min(1,blend+resident.span):1;
+            const quantum=1/(fps*Math.max(view.transition,.001));
             for(;;){
-                const segment=prepared.slice(first,last+1), scenes=new Map(segment.map(view=>[view.sceneKey,view]));
-                const key=JSON.stringify([...scenes.keys()].sort());
-                if(signature===key){until=last<prepared.length-1?last-1:last;return false;}
-                progress(`Preparando vistas ${first+1}–${last+1} de ${prepared.length}…`);
-                baseOrigin=null;totalBytes=0;overflow=false;
-                collected.clear();best.clear();
-                for(const {camera,frustum,disabled,minimumPixels} of scenes.values()){
-                    const done=await read({type:"scene",request:++next,camera:{...camera,frustum},pixels:4,detail:1,workers:2,video:true,
-                        aspects:disabled,minimumPixels},"scene-end");
-                    preparedMeshHits+=done.preparedMeshHits??0;
-                    if(overflow)break;
-                    if(!done.parts&&done.errors)throw new Error("No se pudo preparar una vista del recorrido.");
-                }
-                if(overflow){
-                    if(last<=minimum)throw new Error("Dos vistas consecutivas exceden la memoria disponible para su transición.");
-                    last=minimum;
+                progress(moving?`Preparando geometría de la transición ${index+1}–${index+2}…`:`Preparando vista ${index+1} de ${prepared.length}…`);
+                const frusta=videoSceneFrusta(view,moving?destination:null,viewport,model.frame,blend,end);
+                const done=await read({type:"scene",request:++next,camera:{...view.camera,frustum:frusta[0],videoFrusta:frusta},pixels:0,detail:1,workers,video:true,
+                    videoBudget:maxBytes,aspects:view.disabled,minimumPixels:view.minimumPixels,clip},"scene-end");
+                if(done.capacityLimited){
+                    if(!moving||end===blend)throw new Error("La geometría visible de un fotograma supera la memoria disponible para exportar.");
+                    end=end-blend<=quantum?blend:blend+(end-blend)/2;
                     continue;
                 }
-                if(!baseOrigin)throw new Error("El tramo no contiene geometría visible.");
-                combine();
-                until=last<prepared.length-1?last-1:last;signature=key;
+                if(done.errors)throw new Error(`No se pudo leer toda la geometría del recorrido. ${done.lastError??""}`);
+                preparedMeshHits+=done.preparedMeshHits??0;
+                scenePreparations++;sceneOmissions+=done.omitted??0;
+                resident={view,destination,clip,end,span:Math.max(quantum,end-blend)};
                 preparationMs+=performance.now()-start;
                 return true;
             }
         }
-        let index=0, elapsed=0, active, reportAt=0, date, dateFrame=0, colors, lastStatic, tiled, temporalPass, staticCopy;
+        let index=0, elapsed=0, active, reportAt=0, date, dateFrame=0, colors, visibility, lineTransition, lastStatic, temporalPass, staticCopy;
         const events=timeline&&(timeline.events??createTimelineEvents(timeline.tasks));
         const fadeFrames=Math.ceil(timelineFadeSeconds*fps);
         const endFade=timeline?.smooth?Math.min(frameCount-1,fadeFrames):0;
@@ -166,14 +161,21 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             cancelled();
             let view=prepared[index], nextView=prepared[index+1], t=n/fps-elapsed;
             while(nextView && t>=view.hold+view.transition){elapsed+=view.hold+view.transition;view=nextView;nextView=prepared[++index+1];t=n/fps-elapsed;}
-            if(index>until&&await prepareSegment(index)){active=lastStatic=null;}
-            const drawStart=performance.now();
-            if(active!==view){active=view;tiled=[...view.paint.values()].some(color=>color[3]>0);colors=nextView?reviewStyleTransition(view.paint,nextView.paint):null;renderer.setStyles(view.paint,view.neutralCustom);renderer.setClip(view.clip);renderer.select(view.pick,view.parts);renderer.partVisibility(view.partMask);renderer.aspects(view.disabled);
-                renderer.visibility(view.hide,view.only);renderer.emphasize(view.emphasis);renderer.selectionStyle(view.appearance?.selectionMode);}
             const blend=nextView&&t>view.hold?Math.min(1,(t-view.hold)/Math.max(.001,view.transition)):0;
+            if(await prepareSegment(index,blend)){active=lastStatic=null;}
+            const drawStart=performance.now();
+            if(active!==view){active=view;colors=nextView?reviewStyleTransition(view.paint,nextView.paint):null;
+                visibility=nextView?reviewVisibilityChanges(view,nextView):null;
+                lineTransition=nextView?reviewLineTransition(view,nextView):null;
+                renderer.visibilityTransition(null);
+                renderer.setStyles(view.paint,view.neutralCustom);renderer.setClip(view.clip);renderer.select(view.pick,view.parts);renderer.partVisibility(view.partMask);renderer.aspects(view.disabled);
+                renderer.visibility(view.hide,view.only);renderer.emphasize(view.emphasis);renderer.selectionStyle(view.appearance?.selectionMode);}
             const current=blend?interpolateReview(view,nextView,blend):view;
+            if(blend)renderer.setClip(current.clip??null);
+            if(blend&&visibility)renderer.visibilityTransition(visibility,current.transitionMix);
             if(blend&&colors&&!timeline)renderer.setStyles(colors.at(blend),view.neutralCustom);
-            const appearance={...defaultWebPreferences,...view.appearance,elevationRange:view.elevationRange};
+            // The coverage pass applies the size threshold to whole objects, including all of their parts.
+            const appearance={...defaultWebPreferences,...current.appearance,elevationRange:view.elevationRange,minimumPixels:0};
             if(view.emphasis||view.neutralCustom)Object.assign(appearance,{background:"light",groundColor:"#a7a7a7",groundOpacity:view.emphasis ? .4 : 1,textureMode:"normal"});
             if(timeline){
                 const progress=Math.min(1,n/Math.max(1,frameCount-1-endFade)), days=(timeline.end-timeline.start)/reviewDay;
@@ -193,9 +195,11 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
                 }
             }
             const stableTimeline=timeline&&(!temporalPass.animated||n-dateFrame>=fadeFrames);
-            const stationary=!blend&&(!timeline||stableTimeline)&&!tiled&&appearance.background!=="clouds"?(temporalPass??view):null;
+            const stationary=!blend&&(!timeline||stableTimeline)?(temporalPass??view):null;
             if(!stationary||stationary!==lastStatic){
-                renderer.draw(current.camera,current.angles,viewport,appearance,view.groundLevel??model.ground,Infinity,view.modelReach,view.lines,true);
+                if(renderer.contextLost())throw new Error("Se perdió el contexto gráfico durante la exportación del recorrido.");
+                const lines=blend&&lineTransition?lineTransition(current.transitionMix):view.lines;
+                renderer.draw(current.camera,current.angles,viewport,appearance,view.groundLevel??model.ground,Infinity,view.modelReach,lines,true);
                 g.drawImage(sceneCanvas,0,0);
                 if(options.compass){compass.draw(appearance.compass??"cube",current.angles,true);g.drawImage(compassCanvas,viewport.width-compassWidth,0);}
                 if(stationary&&(options.labels||timeline?.stamp)){
@@ -242,11 +246,16 @@ async function recordReviewVideo({views,options,signal,progress,file,source,work
             }
         }
         const flushStart=performance.now();
+        if(options.format==="hevc-slow")progress("Cerrando el archivo HEVC…");
         const result=await encoder.finish();
-        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart,preparedMeshHits});
+        cancelled();
+        if(writer)await writer.commit(signal);
+        progress({frame:frameCount,total:frameCount,indexMs,preparationMs,drawMs,encodeMs:encodeMs+performance.now()-flushStart,preparedMeshHits,scenePreparations,sceneOmissions,sharedReader:!!reader});
         return result;
     } finally {
-        signal.removeEventListener("abort",onAbort);worker.terminate();
-        encoder?.close();renderer.clear();
+        signal.removeEventListener("abort",onAbort);
+        if(!reader)worker.terminate();
+        await encoder?.close();renderer.clear();
+        await writer?.abort();
     }
 }

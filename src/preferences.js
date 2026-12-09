@@ -1,6 +1,6 @@
 const nativeSearchFields = ["Name", "Description", "Tag", "Pipeline", "Suppot_Assembly", "Task", "ComodityCode", "PipeRun", "Spool"];
 
-const lightModes = ["fixed","camera","flat"];
+const lightModes = ["natural","fixed","camera"];
 const ambientLevels = [40,60,80,100];
 
 const selectionColors = {
@@ -43,12 +43,14 @@ function createPreferences(defaults, onChange, onStatus, shared) {
             measurePrecision: [2,3,6].includes(raw.measurePrecision) ? raw.measurePrecision : 3,
             textureMode:["normal","height","blueprint","gray"].includes(raw.textureMode)?raw.textureMode:"normal",
             lighting:lightModes.includes(raw.lighting)?raw.lighting:"camera",
-            ambient:ambientLevels.includes(raw.ambient)?raw.ambient:60,
+            ambient:raw.lighting==="flat"?100:ambientLevels.includes(raw.ambient)?raw.ambient:60,
             contours:!!raw.contours, minimumPixels:Number.isFinite(minimum)?Math.max(0,Math.min(64,Math.round(minimum))):20,
-            selectByPart:!!raw.selectByPart, openView:raw.openView==="last"?"last":"home",
+            selectByPart:!!raw.selectByPart, avoidCollisions:raw.avoidCollisions===true, openView:raw.openView==="last"?"last":"home",
             aspectMode:["all","named","physical"].includes(raw.aspectMode)?raw.aspectMode:"physical",
             aspects:raw.aspects&&typeof raw.aspects==="object"&&!Array.isArray(raw.aspects)?raw.aspects:{},
             attributeCategories:raw.attributeCategories&&typeof raw.attributeCategories==="object"&&!Array.isArray(raw.attributeCategories)?raw.attributeCategories:{},
+            attributeGroups:Object.fromEntries(Object.entries(raw.attributeGroups??{}).filter(([id,name])=>
+                /^\d{1,6}$/.test(id)&&name&&typeof name==="string"&&name.length<=256&&!/[\x00-\x1f]/.test(name)).slice(0,64)),
             controlsVisible: raw.controlsVisible !== false, controlTab: tabs.has(raw.controlTab) ? raw.controlTab : "Search" };
     }
 

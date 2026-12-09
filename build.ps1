@@ -26,7 +26,9 @@ try {
             $gzip.Write($bytes,0,$bytes.Length)
         }
     } finally { $gzip.Dispose() }
-    $smaaAssets = [ordered]@{ shader = [IO.File]::ReadAllText((Join-Path $smaa 'SMAA.hlsl'), $utf8);
+    # JSON escapes line endings, so the embedded shader must use the same endings on every checkout.
+$smaaShader = [IO.File]::ReadAllText((Join-Path $smaa 'SMAA.hlsl'), $utf8).Replace("`r`n", "`n")
+$smaaAssets = [ordered]@{ shader = $smaaShader;
         tables = [Convert]::ToBase64String($smaaTables.ToArray()) } | ConvertTo-Json -Compress
 } finally { $smaaTables.Dispose() }
 $script = "const defaultWebPreferences = $settings;`nconst builtInMaterialTextures = $textures;$([char]10)const smaaAssets = $smaaAssets;`n" + ($parts -join "`n")
